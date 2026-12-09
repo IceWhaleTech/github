@@ -201,3 +201,55 @@ Local mock-HTTP tests run without credentials or external services. The package'
 Action and reusable workflow share the same immutable `raw-publish-v*` release tag;
 merge and pass checks before tagging, and never move existing tags. Real service
 integration requires caller configuration after isolated acceptance.
+
+## OAuth Resource Drop-In Catalog
+
+Service repositories maintain only their OpenAPI `x-zima-resource` (single
+audience) or `x-zima-resources` (multiple audiences) declarations. The shared
+Action validates the declaration against `ZimaOS-UserService`'s drop-in schema
+on PRs and exports `/usr/share/casaos/oauth/resources.d/*.json` with `0755`/`0644`
+permissions at release packaging time — eliminating hand-maintained JSON copies
+in each service repository.
+
+### Validate on pull requests
+
+```yaml
+name: Check OAuth Resources
+
+on:
+  pull_request:
+    paths:
+      - "api/**/openapi.yaml"
+  push:
+    branches:
+      - main
+    paths:
+      - "api/**/openapi.yaml"
+
+jobs:
+  check:
+    permissions:
+      contents: read
+    uses: IceWhaleTech/github/.github/workflows/oauth_resource_check.yml@oauth-resources-v1.0.0
+    with:
+      openapi: api/ai_gateway/openapi.yaml
+```
+
+### Export during release packaging
+
+Add `/build/sysroot/usr/share/casaos/oauth/resources.d/` to `.gitignore` so
+exported files never dirty the Git tree, then run the composite Action before
+packaging (GoReleaser or custom tar packaging):
+
+```yaml
+- name: Export OAuth drop-in resource definitions
+  uses: IceWhaleTech/github/actions/oauth-resources@oauth-resources-v1.0.0
+  with:
+    openapi: api/agent_management/openapi.yaml
+    mode: export
+```
+
+Output filenames are derived deterministically from each `audience` (for
+example, `urn:zimaos:ai` → `zimaos-ai.json`, `urn:zimaos:media` →
+`zimaos-media.json`, `urn:zimaos:agent` → `zimaos-agent.json`). Pin callers to
+an immutable release tag such as `@oauth-resources-v1.0.0`.

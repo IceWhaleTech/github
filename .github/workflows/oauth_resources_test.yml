@@ -1,0 +1,48 @@
+name: OAuth resources action checks
+
+on:
+  pull_request:
+    paths:
+      - actions/oauth-resources/**
+      - tests/test_oauth_resources.py
+      - .github/workflows/oauth_resource_check.yml
+      - .github/workflows/oauth_resources_test.yml
+  push:
+    branches:
+      - main
+    paths:
+      - actions/oauth-resources/**
+      - tests/test_oauth_resources.py
+      - .github/workflows/oauth_resource_check.yml
+      - .github/workflows/oauth_resources_test.yml
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Ensure PyYAML is available
+        run: |
+          if ! python3 -c "import yaml" >/dev/null 2>&1; then
+            python3 -m pip install --quiet --user PyYAML
+          fi
+
+      - name: Run OAuth resources unit tests
+        run: python3 -m unittest discover -s tests -p 'test_oauth_resources.py' -v
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25'
+          cache: false
+
+      - name: Validate OAuth resources workflows
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$(go env GOPATH)/bin/actionlint" -shellcheck= -pyflakes= .github/workflows/oauth_resource_check.yml .github/workflows/oauth_resources_test.yml

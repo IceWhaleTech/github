@@ -8,6 +8,11 @@ on:
       file-name:
         required: true
         type: string
+      oauth-openapi:
+        description: Optional OpenAPI path(s)/glob to export OAuth resources.d JSONs before GoReleaser
+        required: false
+        type: string
+        default: ''
     secrets:
       OSS_KEY_ID:
         required: true
@@ -69,6 +74,12 @@ jobs:
           go-version: '1.25'
           cache-dependency-path: |
             go.sum
+      - name: Export OAuth drop-in resource definitions
+        if: inputs.oauth-openapi != ''
+        uses: IceWhaleTech/github/actions/oauth-resources@oauth-resources-v1.0.0
+        with:
+          openapi: ${{ inputs.oauth-openapi }}
+          mode: export
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v4
         with:

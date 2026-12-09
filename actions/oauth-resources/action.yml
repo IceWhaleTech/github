@@ -1,0 +1,42 @@
+name: Export or Validate ZimaOS OAuth Resources
+description: Validate OpenAPI x-zima-resource(s) declarations and export drop-in JSON files for /usr/share/casaos/oauth/resources.d/
+inputs:
+  openapi:
+    description: Path(s) or glob pattern(s) to OpenAPI YAML file(s), newline- or comma-separated
+    required: false
+    default: 'api/**/openapi.yaml'
+  mode:
+    description: 'export writes drop-in JSON files after validation; check only validates'
+    required: false
+    default: 'export'
+  output-dir:
+    description: Destination directory for exported drop-in JSON files
+    required: false
+    default: 'build/sysroot/usr/share/casaos/oauth/resources.d'
+  verify-files:
+    description: 'In check mode, also verify committed files in output-dir match OpenAPI'
+    required: false
+    default: 'false'
+outputs:
+  files:
+    description: JSON array of exported or verified file paths
+    value: ${{ steps.run.outputs.files }}
+  count:
+    description: Number of validated or exported OAuth resources
+    value: ${{ steps.run.outputs.count }}
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      env:
+        INPUT_OPENAPI: ${{ inputs.openapi }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
+        INPUT_VERIFY_FILES: ${{ inputs.verify-files }}
+      run: |
+        set -euo pipefail
+        if ! python3 -c "import yaml" >/dev/null 2>&1; then
+          python3 -m pip install --quiet --user PyYAML
+        fi
+        python3 "$GITHUB_ACTION_PATH/export.py"
