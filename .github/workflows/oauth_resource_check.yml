@@ -1,0 +1,49 @@
+name: Check OAuth Resource Declarations
+
+on:
+  workflow_call:
+    inputs:
+      openapi:
+        description: Path(s) or glob pattern(s) to OpenAPI YAML file(s)
+        required: false
+        type: string
+        default: 'api/**/openapi.yaml'
+      output-dir:
+        description: Optional drop-in directory when verify-files is true
+        required: false
+        type: string
+        default: 'build/sysroot/usr/share/casaos/oauth/resources.d'
+      verify-files:
+        description: Also verify committed drop-in JSON files match OpenAPI
+        required: false
+        type: boolean
+        default: false
+    outputs:
+      count:
+        description: Number of validated OAuth resources
+        value: ${{ jobs.check.outputs.count }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Validate OAuth resource catalog
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      count: ${{ steps.check.outputs.count }}
+    steps:
+      - name: Checkout caller repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Validate OpenAPI OAuth resources
+        id: check
+        uses: IceWhaleTech/github/actions/oauth-resources@oauth-resources-v1.0.0
+        with:
+          openapi: ${{ inputs.openapi }}
+          mode: check
+          output-dir: ${{ inputs.output-dir }}
+          verify-files: ${{ inputs.verify-files }}
