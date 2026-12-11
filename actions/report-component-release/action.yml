@@ -41,7 +41,7 @@ inputs:
     description: Optional release author; defaults to github.actor
     default: ''
   source-branch:
-    description: Optional source branch name (e.g. main or feat/v2.0.0)
+    description: Optional source branch override; auto-detected from remote git refs (falling back to tag) when empty
     default: ''
   source-ref:
     description: Optional source commit SHA; defaults to github.sha

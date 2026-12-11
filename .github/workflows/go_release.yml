@@ -138,7 +138,7 @@ jobs:
 
       - name: Report component release to ZimaOS E2E
         if: ${{ inputs.report-e2e }}
-        uses: IceWhaleTech/github/actions/report-component-release@component-release-v1.0.0
+        uses: IceWhaleTech/github/actions/report-component-release@component-release-v1.0.1
         with:
           platform-url: ${{ inputs.e2e-platform-url || vars.E2E_PLATFORM_URL }}
           publish-token: ${{ secrets.E2E_OS_COMPONENT_TOKEN }}

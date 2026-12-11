@@ -106,6 +106,34 @@ def _truncate_notes(text: str) -> str:
     return encoded[:MAX_NOTES_BYTES].decode("utf-8", errors="ignore").rstrip() + "\n...(truncated)"
 
 
+def _parse_remote_branches(raw: str) -> list[str]:
+    branches: list[str] = []
+    for line in raw.splitlines():
+        item = line.strip()
+        if not item or "->" in item:
+            continue
+        if item.startswith("origin/"):
+            item = item[len("origin/") :]
+        if item and item not in branches:
+            branches.append(item)
+    return branches
+
+
+def derive_source_branch(version: str, cwd: str | None = None) -> str:
+    """Derive source branch for a tag commit without hardcoding in workflows.
+
+    1. Prefer a unique remote branch whose tip points directly at HEAD.
+    2. Otherwise, prefer a unique remote branch containing HEAD.
+    3. If ambiguous or detached without remote refs, fall back to the tag/version.
+    """
+    for flag in ("--points-at", "--contains"):
+        raw = run_git(["branch", "-r", flag, "HEAD"], cwd=cwd)
+        matches = _parse_remote_branches(raw)
+        if len(matches) == 1:
+            return matches[0]
+    return version
+
+
 def derive_compare_url(server_url: str, repo: str, version: str, cwd: str | None = None) -> str:
     if not (server_url and repo and version):
         return ""
@@ -155,7 +183,7 @@ def build_payload(env: dict[str, str] | None = None, cwd: str | None = None) -> 
         workflow_url = f"{server_url}/{repo}/actions/runs/{run_id}"
 
     author = get("INPUT_AUTHOR") or get("GITHUB_ACTOR")
-    source_branch = get("INPUT_SOURCE_BRANCH")
+    source_branch = get("INPUT_SOURCE_BRANCH") or derive_source_branch(version, cwd=cwd)
     source_ref = get("INPUT_SOURCE_REF") or get("GITHUB_SHA")
     prerelease = parse_bool(get("INPUT_PRERELEASE", "auto"), "prerelease", allow_auto=True, version=version)
     immediate = parse_bool(get("INPUT_IMMEDIATE", "false"), "immediate")
