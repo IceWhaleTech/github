@@ -1,0 +1,36 @@
+name: Component release reporter checks
+on:
+  pull_request:
+    paths:
+      - actions/report-component-release/**
+      - tests/test_report_component_release.py
+      - .github/workflows/go_release.yml
+      - .github/workflows/component_release_test.yml
+  push:
+    branches: [main]
+    paths:
+      - actions/report-component-release/**
+      - tests/test_report_component_release.py
+      - .github/workflows/go_release.yml
+      - .github/workflows/component_release_test.yml
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test component release reporter without external services
+        run: python3 -m unittest discover -s tests -p 'test_report_component_release.py' -v
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25'
+          cache: false
+      - name: Validate component release workflows
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$(go env GOPATH)/bin/actionlint" -shellcheck= -pyflakes= .github/workflows/component_release_test.yml
+          "$(go env GOPATH)/bin/actionlint" -shellcheck= -pyflakes= -ignore 'goreleaser/goreleaser-action@v4' .github/workflows/go_release.yml

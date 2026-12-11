@@ -13,11 +13,33 @@ on:
         required: false
         type: string
         default: ''
+      report-e2e:
+        description: Explicitly enable reporting component release to ZimaOS E2E (disabled by default)
+        required: false
+        type: boolean
+        default: false
+      e2e-platform-url:
+        description: Optional ZimaOS E2E platform URL override when report-e2e is true (defaults to vars.E2E_PLATFORM_URL)
+        required: false
+        type: string
+        default: ''
+      e2e-source-branch:
+        description: Optional source branch recorded in ZimaOS E2E (e.g. main)
+        required: false
+        type: string
+        default: ''
+      e2e-release-notes-file:
+        description: Optional release notes path for ZimaOS E2E (auto-probes docs/releases/<version>.md when empty)
+        required: false
+        type: string
+        default: ''
     secrets:
       OSS_KEY_ID:
         required: true
       OSS_KEY_SECRET:
         required: true
+      E2E_OS_COMPONENT_TOKEN:
+        required: false
       GoogleID:
         required: false
       GoogleSecret:
@@ -113,3 +135,14 @@ jobs:
             dist/linux-arm64-${{inputs.file-name}}-${{ steps.get_version.outputs.VERSION }}.tar.gz:/IceWhaleTech/${{inputs.project-name}}/releases/download/${{ steps.get_version.outputs.VERSION }}/linux-arm64-${{inputs.file-name}}-${{ steps.get_version.outputs.VERSION }}.tar.gz
             dist/linux-amd64-${{inputs.file-name}}-${{ steps.get_version.outputs.VERSION }}.tar.gz:/IceWhaleTech/${{inputs.project-name}}/releases/download/${{ steps.get_version.outputs.VERSION }}/linux-amd64-${{inputs.file-name}}-${{ steps.get_version.outputs.VERSION }}.tar.gz
             dist/linux-riscv64-${{inputs.file-name}}-${{ steps.get_version.outputs.VERSION }}.tar.gz:/IceWhaleTech/${{inputs.project-name}}/releases/download/${{ steps.get_version.outputs.VERSION }}/linux-riscv64-${{inputs.file-name}}-${{ steps.get_version.outputs.VERSION }}.tar.gz
+
+      - name: Report component release to ZimaOS E2E
+        if: ${{ inputs.report-e2e }}
+        uses: IceWhaleTech/github/actions/report-component-release@component-release-v1.0.0
+        with:
+          platform-url: ${{ inputs.e2e-platform-url || vars.E2E_PLATFORM_URL }}
+          publish-token: ${{ secrets.E2E_OS_COMPONENT_TOKEN }}
+          package: ${{ inputs.file-name }}
+          version: ${{ steps.get_version.outputs.VERSION }}
+          source-branch: ${{ inputs.e2e-source-branch }}
+          release-notes-file: ${{ inputs.e2e-release-notes-file }}
