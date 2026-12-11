@@ -112,6 +112,50 @@ class ReportComponentReleaseTest(unittest.TestCase):
         self.assertTrue(report.parse_bool("auto", "prerelease", allow_auto=True, version="v1.8.2-beta1"))
         self.assertTrue(report.parse_bool("auto", "prerelease", allow_auto=True, version="v2.0.0-alpha16"))
 
+    def test_derive_source_branch_points_at_contains_and_tag_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            origin = Path(tmp) / "origin.git"
+            work = Path(tmp) / "work"
+            subprocess.run(["git", "init", "--bare", "-q", str(origin)], check=True)
+            subprocess.run(["git", "clone", "-q", str(origin), str(work)], check=True)
+            subprocess.run(["git", "config", "user.email", "ci@example.com"], cwd=work, check=True)
+            subprocess.run(["git", "config", "user.name", "CI"], cwd=work, check=True)
+
+            # Commit on main, push, tag v1.8.2-alpha8
+            (work / "a.txt").write_text("1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=work, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "c1"], cwd=work, check=True)
+            subprocess.run(["git", "branch", "-M", "main"], cwd=work, check=True)
+            subprocess.run(["git", "push", "-q", "-u", "origin", "main"], cwd=work, check=True)
+            subprocess.run(["git", "tag", "v1.8.2-alpha8"], cwd=work, check=True)
+
+            # Create feat/v2.0.0 ahead of main so main's commit is contained in both branches,
+            # while only origin/main points directly at main's tip.
+            subprocess.run(["git", "checkout", "-q", "-b", "feat/v2.0.0"], cwd=work, check=True)
+            (work / "b.txt").write_text("2\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=work, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "c2"], cwd=work, check=True)
+            subprocess.run(["git", "push", "-q", "-u", "origin", "feat/v2.0.0"], cwd=work, check=True)
+            subprocess.run(["git", "tag", "v2.0.0-alpha15"], cwd=work, check=True)
+
+            # Checking out v1.8.2-alpha8 (detached): --points-at resolves uniquely to main.
+            subprocess.run(["git", "checkout", "-q", "v1.8.2-alpha8"], cwd=work, check=True)
+            self.assertEqual(report.derive_source_branch("v1.8.2-alpha8", cwd=str(work)), "main")
+
+            # Checking out v2.0.0-alpha15 (detached): --points-at resolves uniquely to feat/v2.0.0.
+            subprocess.run(["git", "checkout", "-q", "v2.0.0-alpha15"], cwd=work, check=True)
+            self.assertEqual(report.derive_source_branch("v2.0.0-alpha15", cwd=str(work)), "feat/v2.0.0")
+
+            # Advance main so v1.8.2-alpha8 is now a historical commit shared by both main and feat/v2.0.0:
+            # neither --points-at nor unique --contains matches, so it falls back to the tag name.
+            subprocess.run(["git", "checkout", "-q", "main"], cwd=work, check=True)
+            (work / "c.txt").write_text("3\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=work, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "c3"], cwd=work, check=True)
+            subprocess.run(["git", "push", "-q", "origin", "main"], cwd=work, check=True)
+            subprocess.run(["git", "checkout", "-q", "v1.8.2-alpha8"], cwd=work, check=True)
+            self.assertEqual(report.derive_source_branch("v1.8.2-alpha8", cwd=str(work)), "v1.8.2-alpha8")
+
     def test_retries_on_503_and_writes_outputs(self):
         _FakeE2EHandler.responses = [
             (503, {"error": "temporarily unavailable"}),
