@@ -1,0 +1,113 @@
+name: Report component release to ZimaOS E2E
+description: Archive component release metadata in ZimaOS E2E and optionally trigger version-routed OS builds
+inputs:
+  platform-url:
+    description: ZimaOS E2E platform base URL; normally vars.E2E_PLATFORM_URL
+    required: true
+  publish-token:
+    description: Scoped OS publisher token (builds.component_release); normally secrets.E2E_OS_COMPONENT_TOKEN
+    required: true
+  repo:
+    description: GitHub repository (owner/repo); defaults to github.repository
+    default: ''
+  package:
+    description: Optional Buildroot package name (e.g. zimaos-local-storage)
+    default: ''
+  version:
+    description: Component release version/tag; defaults to github.ref_name
+    default: ''
+  recipe-id:
+    description: Optional explicit OS build recipe ID override
+    default: ''
+  title:
+    description: Optional release title; defaults to version
+    default: ''
+  release-notes-file:
+    description: Optional path to markdown release notes; auto-probes docs/releases/<version>.md when empty
+    default: ''
+  release-notes:
+    description: Optional inline release notes fallback when no release-notes-file exists
+    default: ''
+  release-url:
+    description: Optional release page URL; defaults to GitHub tag release URL
+    default: ''
+  compare-url:
+    description: Optional GitHub compare URL; auto-derived from previous git tag when available
+    default: ''
+  workflow-url:
+    description: Optional CI workflow run URL; defaults to current GitHub Actions run URL
+    default: ''
+  author:
+    description: Optional release author; defaults to github.actor
+    default: ''
+  source-branch:
+    description: Optional source branch name (e.g. main or feat/v2.0.0)
+    default: ''
+  source-ref:
+    description: Optional source commit SHA; defaults to github.sha
+    default: ''
+  prerelease:
+    description: Mark release as prerelease (true, false, or auto to detect -alpha/-beta/-rc)
+    default: 'auto'
+  immediate:
+    description: Bypass recipe debounce window and enqueue immediately (true or false)
+    default: 'false'
+  record-only:
+    description: Archive release metadata only without triggering OS builds (true or false)
+    default: 'false'
+  retries:
+    description: Maximum retry attempts on transient network or 5xx errors
+    default: '3'
+  retry-delay:
+    description: Base retry delay in seconds
+    default: '3'
+  timeout:
+    description: HTTP request timeout in seconds
+    default: '30'
+outputs:
+  release-id:
+    description: Archived component release ID in ZimaOS E2E
+    value: ${{ steps.report.outputs.release-id }}
+  ignored:
+    description: Whether build triggering was ignored (true or false)
+    value: ${{ steps.report.outputs.ignored }}
+  ignore-reason:
+    description: Reason why build triggering was ignored, if any
+    value: ${{ steps.report.outputs.ignore-reason }}
+  deduplicated:
+    description: Whether the component bump was deduplicated (true or false)
+    value: ${{ steps.report.outputs.deduplicated }}
+  bump-count:
+    description: Number of pending component bumps enqueued
+    value: ${{ steps.report.outputs.bump-count }}
+  job-ids:
+    description: Comma-separated OS build job IDs created immediately, if any
+    value: ${{ steps.report.outputs.job-ids }}
+runs:
+  using: composite
+  steps:
+    - id: report
+      shell: bash
+      env:
+        INPUT_PLATFORM_URL: ${{ inputs.platform-url }}
+        INPUT_PUBLISH_TOKEN: ${{ inputs.publish-token }}
+        INPUT_REPO: ${{ inputs.repo }}
+        INPUT_PACKAGE: ${{ inputs.package }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_RECIPE_ID: ${{ inputs.recipe-id }}
+        INPUT_TITLE: ${{ inputs.title }}
+        INPUT_RELEASE_NOTES_FILE: ${{ inputs.release-notes-file }}
+        INPUT_RELEASE_NOTES: ${{ inputs.release-notes }}
+        INPUT_RELEASE_URL: ${{ inputs.release-url }}
+        INPUT_COMPARE_URL: ${{ inputs.compare-url }}
+        INPUT_WORKFLOW_URL: ${{ inputs.workflow-url }}
+        INPUT_AUTHOR: ${{ inputs.author }}
+        INPUT_SOURCE_BRANCH: ${{ inputs.source-branch }}
+        INPUT_SOURCE_REF: ${{ inputs.source-ref }}
+        INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        INPUT_IMMEDIATE: ${{ inputs.immediate }}
+        INPUT_RECORD_ONLY: ${{ inputs.record-only }}
+        INPUT_RETRIES: ${{ inputs.retries }}
+        INPUT_RETRY_DELAY: ${{ inputs.retry-delay }}
+        INPUT_TIMEOUT: ${{ inputs.timeout }}
+      run: python3 "$GITHUB_ACTION_PATH/report.py"
