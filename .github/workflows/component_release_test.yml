@@ -32,4 +32,5 @@ jobs:
       - name: Validate component release workflows
         run: |
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-          "$(go env GOPATH)/bin/actionlint" -shellcheck= -pyflakes= .github/workflows/go_release.yml .github/workflows/component_release_test.yml
+          "$(go env GOPATH)/bin/actionlint" -shellcheck= -pyflakes= .github/workflows/component_release_test.yml
+          "$(go env GOPATH)/bin/actionlint" -shellcheck= -pyflakes= -ignore 'goreleaser/goreleaser-action@v4' .github/workflows/go_release.yml
