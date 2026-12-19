@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: icewhale-linux-amd64
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
@@ -31,7 +31,8 @@ jobs:
       - name: Ensure PyYAML is available
         run: |
           if ! python3 -c "import yaml" >/dev/null 2>&1; then
-            python3 -m pip install --quiet --user PyYAML
+            python3 -m pip install --quiet --user PyYAML 2>/dev/null || \
+              python3 -m pip install --quiet --user --break-system-packages PyYAML
           fi
 
       - name: Run OAuth resources unit tests

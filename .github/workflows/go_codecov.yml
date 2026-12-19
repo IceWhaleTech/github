@@ -1,10 +1,16 @@
 name: codecov
 on:
   workflow_call:
+    inputs:
+      runs-on:
+        description: JSON runner labels; defaults to ARC icewhale-linux-amd64
+        required: false
+        type: string
+        default: '["icewhale-linux-amd64"]'
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v3
@@ -14,6 +20,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: "1.21"
+          cache: false
       - name: Update submodule
         run: git submodule update --init --recursive
       - name: Go Generate

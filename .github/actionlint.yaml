@@ -1,0 +1,6 @@
+self-hosted-runner:
+  labels:
+    - icewhale-linux-amd64
+    - icewhale-linux-amd64-large
+    - icewhale-linux-arm64
+    - windows-ev-signing

@@ -6,12 +6,17 @@ on:
       project-name:
         required: true
         type: string
+      runs-on:
+        description: JSON runner labels; defaults to ARC icewhale-linux-amd64
+        required: false
+        type: string
+        default: '["icewhale-linux-amd64"]'
     secrets:
       API_TOKEN_GITHUB:
         required: true
 jobs:
   sync:
-    runs-on: ubuntu-22.04
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
     steps:
         - name: Add Github Key
           run: |

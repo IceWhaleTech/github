@@ -5,6 +5,11 @@ on:
       project-name:
         required: true
         type: string
+      runs-on:
+        description: JSON runner labels (defaults to ubuntu-22.04 because legacy ZeroTier action requires host NET_ADMIN)
+        required: false
+        type: string
+        default: '["ubuntu-22.04"]'
     secrets:
       ZEROTIER_NETWORK_ID:
         required: true
@@ -32,12 +37,19 @@ on:
 
 jobs:
   goreleaser:
-    runs-on: ubuntu-22.04
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
     steps:
       - name: Install dependencies for cross-compiling
         run: |
-          sudo apt update 
-          sudo apt-get --no-install-recommends --yes install \
+          if command -v upx >/dev/null 2>&1 && \
+             command -v aarch64-linux-gnu-gcc >/dev/null 2>&1 && \
+             command -v arm-linux-gnueabihf-gcc >/dev/null 2>&1 && \
+             command -v riscv64-linux-gnu-gcc >/dev/null 2>&1; then
+            echo "Cross-compile dependencies already installed"
+            exit 0
+          fi
+          sudo -n apt-get update
+          sudo -n apt-get --no-install-recommends --yes install \
             upx libc6-dev-amd64-cross \
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
             gcc-arm-linux-gnueabihf libc6-dev-armhf-cross \
@@ -73,6 +85,7 @@ jobs:
         uses: actions/setup-go@v4
         with:
           go-version: 'stable'
+          cache: false
 
       # - name: Replace Action
       #   uses: datamonsters/replace-action@v2
