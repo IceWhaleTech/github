@@ -18,6 +18,16 @@ on:
         required: false
         type: string
         default: 'ubuntu-22.04'
+      builder-version:
+        description: OpenAPI SDK Builder image tag
+        required: false
+        type: string
+        default: '0.1.0'
+      builder-image:
+        description: Optional full builder image override; defaults to ghcr.io/icewhaletech/openapi-sdk-builder:<builder-version>
+        required: false
+        type: string
+        default: ''
     secrets:
       API_TOKEN_GITHUB:
         description: Optional token for checking out private Git submodules
@@ -27,14 +37,13 @@ permissions:
   contents: read
   packages: read
 
-env:
-  OPENAPI_SDK_BUILDER_IMAGE: ghcr.io/icewhaletech/openapi-sdk-builder:0.1.0
-
 jobs:
   check:
     name: Validate and compile SDK
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 15
+    env:
+      OPENAPI_SDK_BUILDER_IMAGE: ${{ inputs.builder-image != '' && inputs.builder-image || format('ghcr.io/icewhaletech/openapi-sdk-builder:{0}', inputs.builder-version) }}
     steps:
       - name: Checkout caller repository
         uses: actions/checkout@v6
@@ -43,7 +52,21 @@ jobs:
           submodules: ${{ inputs.checkout-submodules && 'recursive' || 'false' }}
           persist-credentials: false
 
+      - name: Validate builder image
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$OPENAPI_SDK_BUILDER_IMAGE" ]] \
+            || [[ "$OPENAPI_SDK_BUILDER_IMAGE" == -* ]] \
+            || [[ "$OPENAPI_SDK_BUILDER_IMAGE" == *: ]] \
+            || [[ "$OPENAPI_SDK_BUILDER_IMAGE" == *@ ]] \
+            || [[ ! "$OPENAPI_SDK_BUILDER_IMAGE" =~ ^[A-Za-z0-9._/@:+-]+$ ]]; then
+            echo "::error::Invalid builder image reference: $OPENAPI_SDK_BUILDER_IMAGE"
+            exit 1
+          fi
+
       - name: Log in to GitHub Container Registry
+        if: startsWith(env.OPENAPI_SDK_BUILDER_IMAGE, 'ghcr.io/')
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
