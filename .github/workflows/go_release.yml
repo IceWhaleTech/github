@@ -38,6 +38,11 @@ on:
         required: false
         type: string
         default: 'ubuntu-22.04'
+      upload-github-release-assets:
+        description: Upload release binaries to GitHub Releases via GoReleaser (set false for notes-only GitHub Releases when binaries are served from OSS)
+        required: false
+        type: boolean
+        default: true
     secrets:
       OSS_KEY_ID:
         required: true
@@ -126,7 +131,7 @@ jobs:
       - name: Run GoReleaser (pre-installed)
         if: steps.check_goreleaser.outputs.installed == 'true'
         shell: bash
-        run: goreleaser release --clean --skip=publish
+        run: goreleaser release --clean ${{ !inputs.upload-github-release-assets && '--skip=publish' || '' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GoogleID: ${{ secrets.GoogleID }}
@@ -143,7 +148,7 @@ jobs:
           # either 'goreleaser' (default) or 'goreleaser-pro'
           distribution: goreleaser
           version: latest
-          args: --clean --skip=publish
+          args: --clean ${{ !inputs.upload-github-release-assets && '--skip=publish' || '' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GoogleID: ${{ secrets.GoogleID }} 
@@ -172,6 +177,7 @@ jobs:
             dist/linux-riscv64-${{inputs.file-name}}-${{ steps.get_version.outputs.VERSION }}.tar.gz:/IceWhaleTech/${{inputs.project-name}}/releases/download/${{ steps.get_version.outputs.VERSION }}/linux-riscv64-${{inputs.file-name}}-${{ steps.get_version.outputs.VERSION }}.tar.gz
 
       - name: Publish notes-only GitHub Release
+        if: ${{ !inputs.upload-github-release-assets }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.get_version.outputs.VERSION }}
