@@ -126,7 +126,7 @@ jobs:
       - name: Run GoReleaser (pre-installed)
         if: steps.check_goreleaser.outputs.installed == 'true'
         shell: bash
-        run: goreleaser release --clean
+        run: goreleaser release --clean --skip=publish
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GoogleID: ${{ secrets.GoogleID }}
@@ -143,7 +143,7 @@ jobs:
           # either 'goreleaser' (default) or 'goreleaser-pro'
           distribution: goreleaser
           version: latest
-          args: --clean
+          args: --clean --skip=publish
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GoogleID: ${{ secrets.GoogleID }} 
@@ -170,6 +170,47 @@ jobs:
             dist/linux-arm64-${{inputs.file-name}}-${{ steps.get_version.outputs.VERSION }}.tar.gz:/IceWhaleTech/${{inputs.project-name}}/releases/download/${{ steps.get_version.outputs.VERSION }}/linux-arm64-${{inputs.file-name}}-${{ steps.get_version.outputs.VERSION }}.tar.gz
             dist/linux-amd64-${{inputs.file-name}}-${{ steps.get_version.outputs.VERSION }}.tar.gz:/IceWhaleTech/${{inputs.project-name}}/releases/download/${{ steps.get_version.outputs.VERSION }}/linux-amd64-${{inputs.file-name}}-${{ steps.get_version.outputs.VERSION }}.tar.gz
             dist/linux-riscv64-${{inputs.file-name}}-${{ steps.get_version.outputs.VERSION }}.tar.gz:/IceWhaleTech/${{inputs.project-name}}/releases/download/${{ steps.get_version.outputs.VERSION }}/linux-riscv64-${{inputs.file-name}}-${{ steps.get_version.outputs.VERSION }}.tar.gz
+
+      - name: Publish notes-only GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.get_version.outputs.VERSION }}
+          NOTES_FILE: ${{ inputs.e2e-release-notes-file }}
+        run: |
+          set -euo pipefail
+          notes_path="${NOTES_FILE}"
+          if [[ -z "$notes_path" && -s "docs/releases/${VERSION}.md" ]]; then
+            notes_path="docs/releases/${VERSION}.md"
+          fi
+          tmp_notes="$(mktemp)"
+          trap 'rm -f "$tmp_notes"' EXIT
+          if [[ -n "$notes_path" && -s "$notes_path" ]]; then
+            cat "$notes_path" > "$tmp_notes"
+          fi
+          if [[ -s dist/checksums.txt ]]; then
+            {
+              echo ""
+              echo "## Checksums (OSS)"
+              echo '```text'
+              cat dist/checksums.txt
+              echo '```'
+            } >> "$tmp_notes"
+          fi
+          args=(--title "$VERSION")
+          if [[ -s "$tmp_notes" ]]; then
+            args+=(--notes-file "$tmp_notes")
+          else
+            args+=(--generate-notes)
+          fi
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            gh release edit "$VERSION" --draft=false "${args[@]}"
+          else
+            create_args=("$VERSION" --verify-tag "${args[@]}")
+            if [[ "$VERSION" == *-* ]]; then
+              create_args+=(--prerelease)
+            fi
+            gh release create "${create_args[@]}"
+          fi
 
       - name: Report component release to ZimaOS E2E
         if: ${{ inputs.report-e2e }}
