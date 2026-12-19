@@ -18,6 +18,11 @@ on:
         required: false
         type: boolean
         default: false
+      runs-on:
+        description: Runner label override
+        required: false
+        type: string
+        default: 'ubuntu-latest'
     outputs:
       count:
         description: Number of validated OAuth resources
@@ -29,7 +34,7 @@ permissions:
 jobs:
   check:
     name: Validate OAuth resource catalog
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 10
     outputs:
       count: ${{ steps.check.outputs.count }}

@@ -33,6 +33,11 @@ on:
         required: false
         type: string
         default: ''
+      runs-on:
+        description: Runner label override
+        required: false
+        type: string
+        default: 'ubuntu-22.04'
     secrets:
       OSS_KEY_ID:
         required: true
@@ -59,18 +64,24 @@ on:
 
 jobs:
   goreleaser:
-    runs-on: ubuntu-22.04
+    runs-on: ${{ inputs.runs-on }}
     env:
       GOPRIVATE: github.com/IceWhaleTech
     steps:
       - name: Install dependencies for cross-compiling
+        shell: bash
         run: |
-          sudo apt update || true 
-          sudo apt-get --no-install-recommends --yes install \
-            upx libc6-dev-amd64-cross \
-            gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
-            gcc-arm-linux-gnueabihf libc6-dev-armhf-cross \
-            gcc-riscv64-linux-gnu libc6-dev-riscv64-cross
+          if ! command -v upx >/dev/null 2>&1 \
+            || ! command -v aarch64-linux-gnu-gcc >/dev/null 2>&1 \
+            || ! command -v arm-linux-gnueabihf-gcc >/dev/null 2>&1 \
+            || ! command -v riscv64-linux-gnu-gcc >/dev/null 2>&1; then
+            sudo apt update || true
+            sudo apt-get --no-install-recommends --yes install \
+              upx libc6-dev-amd64-cross \
+              gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
+              gcc-arm-linux-gnueabihf libc6-dev-armhf-cross \
+              gcc-riscv64-linux-gnu libc6-dev-riscv64-cross
+          fi
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -94,6 +105,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.25'
+          cache: ${{ startsWith(inputs.runs-on, 'ubuntu-') }}
           cache-dependency-path: |
             go.sum
       - name: Export OAuth drop-in resource definitions
@@ -102,7 +114,30 @@ jobs:
         with:
           openapi: ${{ inputs.oauth-openapi }}
           mode: export
+      - name: Check pre-installed GoReleaser
+        id: check_goreleaser
+        shell: bash
+        run: |
+          if command -v goreleaser >/dev/null 2>&1; then
+            echo "installed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "installed=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Run GoReleaser (pre-installed)
+        if: steps.check_goreleaser.outputs.installed == 'true'
+        shell: bash
+        run: goreleaser release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GoogleID: ${{ secrets.GoogleID }}
+          GoogleSecret: ${{ secrets.GoogleSecret }}
+          DropboxKey: ${{ secrets.DropboxKey }}
+          DropboxSecret: ${{ secrets.DropboxSecret }}
+          OneDriveID: ${{ secrets.OneDriveID }}
+          OneDriveSecret: ${{ secrets.OneDriveSecret }}
+          OneDrivePublic: ${{ secrets.OneDrivePublic }}
       - name: Run GoReleaser
+        if: steps.check_goreleaser.outputs.installed != 'true'
         uses: goreleaser/goreleaser-action@v4
         with:
           # either 'goreleaser' (default) or 'goreleaser-pro'

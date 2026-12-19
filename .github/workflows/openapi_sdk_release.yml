@@ -23,6 +23,11 @@ on:
         required: false
         type: boolean
         default: false
+      runs-on:
+        description: Runner label override
+        required: false
+        type: string
+        default: 'ubuntu-22.04'
     secrets:
       API_TOKEN_GITHUB:
         description: Optional token for checking out private Git submodules
@@ -39,7 +44,7 @@ env:
 jobs:
   publish:
     name: Build and publish SDK
-    runs-on: ubuntu-22.04
+    runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 20
     steps:
       - name: Checkout caller repository

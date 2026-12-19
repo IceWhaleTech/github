@@ -4,12 +4,17 @@ on:
       config-path:
         required: true
         type: string
+      runs-on:
+        description: Runner label override
+        required: false
+        type: string
+        default: 'ubuntu-latest'
     secrets:
       envPAT:
         required: true
 jobs:
   reusable_workflow_job:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
     environment: production
     steps:
       - name: Checkout
