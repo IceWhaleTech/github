@@ -1,0 +1,106 @@
+name: Pack and Verify ZimaOS RAW Module
+description: Validate a ZimaOS native module sysroot or GoReleaser archive and pack a SquashFS .raw image with zimaos-raw-pack
+inputs:
+  sysroot:
+    description: Path to prepared sysroot directory containing usr/ and/or opt/ (mutually exclusive with archive)
+    default: ''
+  archive:
+    description: Path to GoReleaser .tar.gz archive containing build/sysroot or usr/ (mutually exclusive with sysroot)
+    default: ''
+  name:
+    description: Module package name (e.g. zimaos_insights)
+    required: true
+  version:
+    description: Module SemVer version (leading v is stripped automatically)
+    required: true
+  arch:
+    description: Target architecture (amd64 or arm64)
+    default: amd64
+  sysext-level:
+    description: Target OS SYSEXT_LEVEL integer
+    default: '2'
+  verify-only:
+    description: Run build-time admission gates without creating a .raw file (true or false)
+    default: 'false'
+  unsigned:
+    description: Build an unsigned .raw package for local/dev CI builds without signing-key (true or false)
+    default: 'false'
+  signing-key:
+    description: Ed25519 private key (PKCS#8 PEM or 32-byte raw base64); written to a 0600 temp file and deleted on exit
+    default: ''
+  set-version:
+    description: Inject version into usr/share/casaos/modules/<name>.json before packing (true or false)
+    default: 'false'
+  output:
+    description: Output .raw file path (defaults to dist/<name>-<version>-<arch>.raw)
+    default: ''
+  meta-output:
+    description: Output metadata JSON path (defaults to <output>.meta.json)
+    default: ''
+  binary-path:
+    description: Optional path to a pre-installed zimaos-raw-pack executable
+    default: ''
+  binary-url:
+    description: Optional HTTP(S) URL to download a prebuilt zimaos-raw-pack binary (requires binary-sha256)
+    default: ''
+  binary-sha256:
+    description: Required lowercase SHA-256 checksum when binary-url is set
+    default: ''
+  github-token:
+    description: Optional GitHub token for private binary-url downloads or cloning source-repo
+    default: ''
+  source-repo:
+    description: Repository containing ./cmd/zimaos-raw-pack when building from source
+    default: IceWhaleTech/ZimaOS-AppManagement
+  source-ref:
+    description: Optional git branch, tag, or commit SHA for source-repo builds
+    default: ''
+outputs:
+  raw-path:
+    description: Path to packed .raw file (empty when verify-only is true)
+    value: ${{ steps.pack.outputs.raw-path }}
+  sha256:
+    description: SHA-256 hex digest of packed .raw file (empty when verify-only is true)
+    value: ${{ steps.pack.outputs.sha256 }}
+  signature:
+    description: Base64 Ed25519 zimaos-raw-v1 signature (empty when verify-only or unsigned)
+    value: ${{ steps.pack.outputs.signature }}
+  meta-path:
+    description: Path to release metadata JSON file
+    value: ${{ steps.pack.outputs.meta-path }}
+  size-bytes:
+    description: Packed .raw size in bytes (0 when verify-only is true)
+    value: ${{ steps.pack.outputs.size-bytes }}
+  manifest-format:
+    description: Detected manifest format (v1 or legacy)
+    value: ${{ steps.pack.outputs.manifest-format }}
+runs:
+  using: composite
+  steps:
+    - id: pack
+      shell: bash
+      env:
+        INPUT_SYSROOT: ${{ inputs.sysroot }}
+        INPUT_ARCHIVE: ${{ inputs.archive }}
+        INPUT_NAME: ${{ inputs.name }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_ARCH: ${{ inputs.arch }}
+        INPUT_SYSEXT_LEVEL: ${{ inputs.sysext-level }}
+        INPUT_VERIFY_ONLY: ${{ inputs.verify-only }}
+        INPUT_UNSIGNED: ${{ inputs.unsigned }}
+        INPUT_SIGNING_KEY: ${{ inputs.signing-key }}
+        INPUT_SET_VERSION: ${{ inputs.set-version }}
+        INPUT_OUTPUT: ${{ inputs.output }}
+        INPUT_META_OUTPUT: ${{ inputs.meta-output }}
+        INPUT_BINARY_PATH: ${{ inputs.binary-path }}
+        INPUT_BINARY_URL: ${{ inputs.binary-url }}
+        INPUT_BINARY_SHA256: ${{ inputs.binary-sha256 }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_SOURCE_REPO: ${{ inputs.source-repo }}
+        INPUT_SOURCE_REF: ${{ inputs.source-ref }}
+      run: |
+        set -euo pipefail
+        if [ "${INPUT_VERIFY_ONLY,,}" != "true" ] && ! command -v mksquashfs >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+          sudo apt-get update -qq && sudo apt-get install -y -qq squashfs-tools >/dev/null
+        fi
+        python3 "$GITHUB_ACTION_PATH/pack.py"

@@ -253,3 +253,70 @@ Output filenames are derived deterministically from each `audience` (for
 example, `urn:zimaos:ai` → `zimaos-ai.json`, `urn:zimaos:media` →
 `zimaos-media.json`, `urn:zimaos:agent` → `zimaos-agent.json`). Pin callers to
 an immutable release tag such as `@oauth-resources-v1.0.0`.
+
+## Pack ZimaOS RAW Modules & Publish to Developer Center
+
+Two stdlib-only composite Actions standardize ZimaOS 2.0 native `.raw` module
+verification, SquashFS packaging, Ed25519 signing, and submission to
+`developers.zimaos.com`:
+
+### 1. Validate a `.raw` module on pull requests (`raw_pack_check.yml`)
+
+No signing key is required for PR checks (`verify-only: 'true'`):
+
+```yaml
+jobs:
+  verify-raw:
+    permissions:
+      contents: read
+    uses: IceWhaleTech/github/.github/workflows/raw_pack_check.yml@pack-raw-v1.0.0
+    with:
+      sysroot: build/sysroot
+      name: zimaos_insights
+      version: 0.1.0-pr
+      arch: amd64
+      sysext-level: '2'
+```
+
+### 2. Pack and sign a `.raw` module (`actions/pack-raw`)
+
+Accepts either `sysroot` or a GoReleaser `.tar.gz` `archive` (rejecting tar
+path traversal and escaping symlinks). Supply a prebuilt `zimaos-raw-pack` via
+`binary-path` or `binary-url` + required `binary-sha256`, or omit both to build
+from `source-repo` (`source-ref`).
+
+```yaml
+- name: Pack and sign RAW module
+  id: pack
+  uses: IceWhaleTech/github/actions/pack-raw@pack-raw-v1.0.0
+  with:
+    sysroot: build/sysroot
+    name: zimaos_insights
+    version: ${{ github.ref_name }}
+    arch: amd64
+    sysext-level: '2'
+    signing-key: ${{ secrets.ZIMAOS_MODULE_SIGNING_KEY }}
+    binary-url: https://github.com/IceWhaleTech/ZimaOS-AppManagement/releases/download/v2.0.0-alpha24-ota.1/linux-amd64-zimaos-raw-pack-v2.0.0-alpha24-ota.1
+    binary-sha256: <64-hex-sha256>
+```
+
+Set `unsigned: 'true'` for local/dev CI builds without `signing-key`.
+
+### 3. Submit a release to ZimaOS Developer Center (`actions/publish-developer-release`)
+
+Creates a draft release, uploads `amd64`/`arm64` `.raw` artifacts with SHA-256
+verification, runs 5-layer automated admission checks, and submits for admin
+Ed25519 notarization and R2 channel publication:
+
+```yaml
+- name: Publish to ZimaOS Developer Center
+  uses: IceWhaleTech/github/actions/publish-developer-release@pack-raw-v1.0.0
+  with:
+    developers-url: https://developers.zimaos.com
+    publish-token: ${{ secrets.ZIMAOS_DEVELOPERS_TOKEN }}
+    app-id: zimaos_insights
+    version: ${{ github.ref_name }}
+    channel: beta
+    manifest-path: build/sysroot/usr/share/casaos/modules/zimaos_insights.json
+    amd64-raw: ${{ steps.pack.outputs.raw-path }}
+```
