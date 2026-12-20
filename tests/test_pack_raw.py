@@ -337,6 +337,82 @@ class PackRawTests(unittest.TestCase):
         with self.assertRaisesRegex(module.PackError, "exactly one of sysroot or archive"):
             self.run_pack(self.base_env(INPUT_SYSROOT="", INPUT_ARCHIVE="", INPUT_VERIFY_ONLY="true"))
 
+    def test_default_prebuilt_resolution_verifies_sha256_and_uses_tool_cache(self):
+        bin_bytes = self.fake_bin.read_bytes()
+        expected_sha = hashlib.sha256(bin_bytes).hexdigest()
+        tool_cache = self.root / "tool-cache"
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), BinaryHandler)
+        server.binary_bytes = bin_bytes
+        server.requests = []
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/linux-amd64-zimaos-raw-pack"
+            host_key = module.detect_host_platform()
+            with patch.dict(module.DEFAULT_PREBUILT_BINARIES, {host_key: (url, expected_sha)}, clear=True):
+                # First call downloads from pinned default URL (without Authorization header) and populates RUNNER_TOOL_CACHE
+                self.run_pack(
+                    self.base_env(
+                        INPUT_BINARY_PATH="",
+                        INPUT_GITHUB_TOKEN="ghp_should_not_be_sent_to_oss",
+                        RUNNER_TOOL_CACHE=str(tool_cache),
+                        INPUT_VERIFY_ONLY="true",
+                    )
+                )
+                self.assertEqual(len(server.requests), 1)
+                self.assertEqual(server.requests[0], ("/linux-amd64-zimaos-raw-pack", None))
+                self.assertEqual(self.parse_outputs()["manifest-format"], "v1")
+
+                # Second call hits RUNNER_TOOL_CACHE cleanly without re-downloading
+                self.run_pack(
+                    self.base_env(
+                        INPUT_BINARY_PATH="",
+                        RUNNER_TOOL_CACHE=str(tool_cache),
+                        INPUT_VERIFY_ONLY="true",
+                    )
+                )
+                self.assertEqual(len(server.requests), 1)
+
+            # Corrupt/mismatched pinned SHA-256 fails loudly
+            with patch.dict(module.DEFAULT_PREBUILT_BINARIES, {host_key: (url, "0" * 64)}, clear=True):
+                with self.assertRaisesRegex(module.PackError, "SHA-256 mismatch"):
+                    self.run_pack(self.base_env(INPUT_BINARY_PATH="", INPUT_VERIFY_ONLY="true"))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+    def test_explicit_source_ref_and_binary_mode_mutual_exclusion(self):
+        called = []
+
+        def fake_build(source_repo, source_ref, tmp_root, github_token="", secrets=None):
+            called.append((source_repo, source_ref, github_token))
+            return self.fake_bin
+
+        with patch.object(module, "build_binary_from_source", side_effect=fake_build):
+            self.run_pack(
+                self.base_env(
+                    INPUT_BINARY_PATH="",
+                    INPUT_SOURCE_REPO="IceWhaleTech/ZimaOS-AppManagement",
+                    INPUT_SOURCE_REF="feat/dual-layer-ota-p0",
+                    INPUT_GITHUB_TOKEN="ghp_src_tok",
+                    INPUT_VERIFY_ONLY="true",
+                )
+            )
+        self.assertEqual(called, [("IceWhaleTech/ZimaOS-AppManagement", "feat/dual-layer-ota-p0", "ghp_src_tok")])
+
+        with self.assertRaisesRegex(module.PackError, "at most one of binary-path, binary-url, or source-ref"):
+            self.run_pack(
+                self.base_env(
+                    INPUT_BINARY_PATH="",
+                    INPUT_BINARY_URL="https://example.invalid/bin",
+                    INPUT_BINARY_SHA256="a" * 64,
+                    INPUT_SOURCE_REF="main",
+                    INPUT_VERIFY_ONLY="true",
+                )
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

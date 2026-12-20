@@ -38,10 +38,10 @@ inputs:
     description: Output metadata JSON path (defaults to <output>.meta.json)
     default: ''
   binary-path:
-    description: Optional path to a pre-installed zimaos-raw-pack executable
+    description: Optional path to a pre-installed zimaos-raw-pack executable (mutually exclusive with binary-url and source-ref)
     default: ''
   binary-url:
-    description: Optional HTTP(S) URL to download a prebuilt zimaos-raw-pack binary (requires binary-sha256)
+    description: Optional HTTP(S) URL override for a prebuilt zimaos-raw-pack binary (requires binary-sha256; defaults to pinned OSS raw-pack-v0.1.0-rc.2)
     default: ''
   binary-sha256:
     description: Required lowercase SHA-256 checksum when binary-url is set
@@ -53,7 +53,7 @@ inputs:
     description: Repository containing ./cmd/zimaos-raw-pack when building from source
     default: IceWhaleTech/ZimaOS-AppManagement
   source-ref:
-    description: Optional git branch, tag, or commit SHA for source-repo builds
+    description: Optional git branch, tag, or commit SHA to force building zimaos-raw-pack from source-repo
     default: ''
 outputs:
   raw-path:

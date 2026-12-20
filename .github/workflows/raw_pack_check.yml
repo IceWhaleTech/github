@@ -58,10 +58,15 @@ on:
         type: string
         default: IceWhaleTech/ZimaOS-AppManagement
       source-ref:
-        description: Optional git ref for source-repo builds
+        description: Optional git ref to force building zimaos-raw-pack from source-repo
         required: false
         type: string
         default: ''
+      runs-on:
+        description: Runner label (defaults to icewhale-linux-amd64 ARC runner)
+        required: false
+        type: string
+        default: icewhale-linux-amd64
     secrets:
       API_TOKEN_GITHUB:
         description: Optional token for private binary-url downloads or source-repo cloning
@@ -77,7 +82,7 @@ permissions:
 jobs:
   check:
     name: Verify RAW module admission gates
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 15
     outputs:
       manifest-format: ${{ steps.check.outputs.manifest-format }}
@@ -88,7 +93,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Go for source fallback
-        if: inputs.binary-path == '' && inputs.binary-url == ''
+        if: inputs.source-ref != ''
         uses: actions/setup-go@v6
         with:
           go-version: '1.25'

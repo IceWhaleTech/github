@@ -262,7 +262,10 @@ verification, SquashFS packaging, Ed25519 signing, and submission to
 
 ### 1. Validate a `.raw` module on pull requests (`raw_pack_check.yml`)
 
-No signing key is required for PR checks (`verify-only: 'true'`):
+No signing key is required for PR checks (`verify-only: 'true'`). Defaults to the
+`icewhale-linux-amd64` ARC runner (override via `runs-on` if needed) and
+automatically downloads the pinned `raw-pack-v0.1.0-rc.2` binary from OSS with
+SHA-256 verification:
 
 ```yaml
 jobs:
@@ -276,14 +279,18 @@ jobs:
       version: 0.1.0-pr
       arch: amd64
       sysext-level: '2'
+      # runs-on: icewhale-linux-amd64 (default; set e.g. ubuntu-latest if needed)
 ```
 
 ### 2. Pack and sign a `.raw` module (`actions/pack-raw`)
 
 Accepts either `sysroot` or a GoReleaser `.tar.gz` `archive` (rejecting tar
-path traversal and escaping symlinks). Supply a prebuilt `zimaos-raw-pack` via
-`binary-path` or `binary-url` + required `binary-sha256`, or omit both to build
-from `source-repo` (`source-ref`).
+path traversal and escaping symlinks). By default it automatically downloads,
+SHA-256-verifies, and caches (in `RUNNER_TOOL_CACHE` when available) the pinned
+`raw-pack-v0.1.0-rc.2` binary for the host runner (`linux/amd64`, `linux/arm64`,
+`darwin/arm64`) with zero boilerplate. Override binary resolution if needed via
+`binary-url` + `binary-sha256` (OSS or authenticated GitHub Release),
+`binary-path`, or `source-ref` (source build from `source-repo`):
 
 ```yaml
 - name: Pack and sign RAW module
@@ -296,8 +303,6 @@ from `source-repo` (`source-ref`).
     arch: amd64
     sysext-level: '2'
     signing-key: ${{ secrets.ZIMAOS_MODULE_SIGNING_KEY }}
-    binary-url: https://github.com/IceWhaleTech/ZimaOS-AppManagement/releases/download/raw-pack-v0.1.0-rc.2/linux-amd64-zimaos-raw-pack-v0.1.0-rc.2
-    binary-sha256: 007903a31d306daf613d531e7f5172101c52dee1283f95a8667242beef3cf589
 ```
 
 Set `unsigned: 'true'` for local/dev CI builds without `signing-key`.

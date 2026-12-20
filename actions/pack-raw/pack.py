@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
+import platform
 import re
 import shutil
 import stat
@@ -25,6 +26,26 @@ ARCH_MAP = {
     "x86-64": "amd64",
     "arm64": "arm64",
     "aarch64": "arm64",
+}
+
+DEFAULT_RAW_PACK_VERSION = "raw-pack-v0.1.0-rc.2"
+DEFAULT_PREBUILT_BASE_URL = (
+    "https://casaos.oss-cn-shanghai.aliyuncs.com/IceWhaleTech/ZimaOS-AppManagement"
+    f"/releases/download/{DEFAULT_RAW_PACK_VERSION}"
+)
+DEFAULT_PREBUILT_BINARIES = {
+    ("linux", "amd64"): (
+        f"{DEFAULT_PREBUILT_BASE_URL}/linux-amd64-zimaos-raw-pack-v0.1.0-rc.2",
+        "007903a31d306daf613d531e7f5172101c52dee1283f95a8667242beef3cf589",
+    ),
+    ("linux", "arm64"): (
+        f"{DEFAULT_PREBUILT_BASE_URL}/linux-arm64-zimaos-raw-pack-v0.1.0-rc.2",
+        "c5ca85f6789beaced82c8a5e51604d18d7974ab5048b4a5274d016e888a05e75",
+    ),
+    ("darwin", "arm64"): (
+        f"{DEFAULT_PREBUILT_BASE_URL}/darwin-arm64-zimaos-raw-pack-v0.1.0-rc.2",
+        "c482cb2dc47099c325e2905e8529d0f1916fe4c6b037122efd1be59f8e6a162f",
+    ),
 }
 
 
@@ -293,6 +314,49 @@ def build_binary_from_source(source_repo, source_ref, tmp_root, github_token="",
     return bin_path
 
 
+def detect_host_platform():
+    host_os = platform.system().lower()
+    machine = platform.machine().lower()
+    host_arch = ARCH_MAP.get(machine, machine)
+    return host_os, host_arch
+
+
+def resolve_default_prebuilt(tmp_root, secrets):
+    host_os, host_arch = detect_host_platform()
+    entry = DEFAULT_PREBUILT_BINARIES.get((host_os, host_arch))
+    if not entry:
+        return None
+    url, expected_sha = entry
+
+    tool_cache = os.environ.get("RUNNER_TOOL_CACHE", "").strip()
+    cache_bin = None
+    if tool_cache:
+        cache_dir = Path(tool_cache) / "zimaos-raw-pack" / DEFAULT_RAW_PACK_VERSION / f"{host_os}-{host_arch}"
+        cache_bin = cache_dir / "zimaos-raw-pack"
+        if cache_bin.is_file():
+            try:
+                if sha256_file(cache_bin) == expected_sha:
+                    if not os.access(cache_bin, os.X_OK):
+                        os.chmod(cache_bin, 0o755)
+                    return cache_bin
+            except OSError:
+                pass
+
+    downloaded = download_binary(url, expected_sha, tmp_root / "zimaos-raw-pack", "", secrets)
+    if cache_bin is not None:
+        try:
+            cache_bin.parent.mkdir(parents=True, exist_ok=True)
+            tmp_cache = cache_bin.with_name(f".zimaos-raw-pack.tmp-{os.getpid()}")
+            shutil.copy2(downloaded, tmp_cache)
+            os.chmod(tmp_cache, 0o755)
+            os.replace(tmp_cache, cache_bin)
+            if sha256_file(cache_bin) == expected_sha:
+                return cache_bin
+        except OSError:
+            pass
+    return downloaded
+
+
 def resolve_binary(tmp_root, secrets):
     binary_path = value("binary-path")
     binary_url = value("binary-url")
@@ -301,8 +365,9 @@ def resolve_binary(tmp_root, secrets):
     source_repo = value("source-repo", "IceWhaleTech/ZimaOS-AppManagement")
     source_ref = value("source-ref")
 
-    if binary_path and binary_url:
-        raise PackError("Provide at most one of binary-path or binary-url")
+    explicit_modes = sum(bool(x) for x in (binary_path, binary_url, source_ref))
+    if explicit_modes > 1:
+        raise PackError("Provide at most one of binary-path, binary-url, or source-ref")
 
     if binary_path:
         path = Path(binary_path)
@@ -317,7 +382,14 @@ def resolve_binary(tmp_root, secrets):
             raise PackError("binary-sha256 is required when binary-url is provided")
         return download_binary(binary_url, binary_sha256, tmp_root / "zimaos-raw-pack", github_token, secrets)
 
-    return build_binary_from_source(source_repo, source_ref, tmp_root, github_token, secrets)
+    if source_ref:
+        return build_binary_from_source(source_repo, source_ref, tmp_root, github_token, secrets)
+
+    prebuilt = resolve_default_prebuilt(tmp_root, secrets)
+    if prebuilt is not None:
+        return prebuilt
+
+    return build_binary_from_source(source_repo, "", tmp_root, github_token, secrets)
 
 
 def write_secret_temp_file(directory, secret_text):
