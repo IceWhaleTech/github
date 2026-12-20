@@ -28,23 +28,23 @@ ARCH_MAP = {
     "aarch64": "arm64",
 }
 
-DEFAULT_RAW_PACK_VERSION = "raw-pack-v0.1.0-rc.2"
+DEFAULT_RAW_PACK_VERSION = "raw-pack-v0.1.0-rc.3"
 DEFAULT_PREBUILT_BASE_URL = (
     "https://casaos.oss-cn-shanghai.aliyuncs.com/IceWhaleTech/ZimaOS-AppManagement"
     f"/releases/download/{DEFAULT_RAW_PACK_VERSION}"
 )
 DEFAULT_PREBUILT_BINARIES = {
     ("linux", "amd64"): (
-        f"{DEFAULT_PREBUILT_BASE_URL}/linux-amd64-zimaos-raw-pack-v0.1.0-rc.2",
-        "007903a31d306daf613d531e7f5172101c52dee1283f95a8667242beef3cf589",
+        f"{DEFAULT_PREBUILT_BASE_URL}/linux-amd64-zimaos-raw-pack-v0.1.0-rc.3",
+        "98f634b1cc24a6f765c583fa0e9582e43cd7915f656beb44e077abee19ce808b",
     ),
     ("linux", "arm64"): (
-        f"{DEFAULT_PREBUILT_BASE_URL}/linux-arm64-zimaos-raw-pack-v0.1.0-rc.2",
-        "c5ca85f6789beaced82c8a5e51604d18d7974ab5048b4a5274d016e888a05e75",
+        f"{DEFAULT_PREBUILT_BASE_URL}/linux-arm64-zimaos-raw-pack-v0.1.0-rc.3",
+        "a146f6c5a775bc644e03ccd591d3eb07e0236edeb25b72392ca44e62faefbfe",
     ),
     ("darwin", "arm64"): (
-        f"{DEFAULT_PREBUILT_BASE_URL}/darwin-arm64-zimaos-raw-pack-v0.1.0-rc.2",
-        "c482cb2dc47099c325e2905e8529d0f1916fe4c6b037122efd1be59f8e6a162f",
+        f"{DEFAULT_PREBUILT_BASE_URL}/darwin-arm64-zimaos-raw-pack-v0.1.0-rc.3",
+        "27ffaaf4d3519e3f36e5dd64d731a8969cc1f30851f2d66f5cb494a8eb1ba26a",
     ),
 }
 
