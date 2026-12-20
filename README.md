@@ -296,8 +296,8 @@ from `source-repo` (`source-ref`).
     arch: amd64
     sysext-level: '2'
     signing-key: ${{ secrets.ZIMAOS_MODULE_SIGNING_KEY }}
-    binary-url: https://github.com/IceWhaleTech/ZimaOS-AppManagement/releases/download/v2.0.0-alpha24-ota.1/linux-amd64-zimaos-raw-pack-v2.0.0-alpha24-ota.1
-    binary-sha256: <64-hex-sha256>
+    binary-url: https://github.com/IceWhaleTech/ZimaOS-AppManagement/releases/download/raw-pack-v0.1.0-rc.2/linux-amd64-zimaos-raw-pack-v0.1.0-rc.2
+    binary-sha256: 007903a31d306daf613d531e7f5172101c52dee1283f95a8667242beef3cf589
 ```
 
 Set `unsigned: 'true'` for local/dev CI builds without `signing-key`.
