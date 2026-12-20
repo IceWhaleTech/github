@@ -63,7 +63,7 @@ on:
         type: string
         default: ''
     secrets:
-      GITHUB_TOKEN:
+      API_TOKEN_GITHUB:
         description: Optional token for private binary-url downloads or source-repo cloning
         required: false
     outputs:
@@ -109,6 +109,6 @@ jobs:
           binary-path: ${{ inputs.binary-path }}
           binary-url: ${{ inputs.binary-url }}
           binary-sha256: ${{ inputs.binary-sha256 }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          github-token: ${{ secrets.API_TOKEN_GITHUB }}
           source-repo: ${{ inputs.source-repo }}
           source-ref: ${{ inputs.source-ref }}
