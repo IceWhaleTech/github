@@ -264,7 +264,7 @@ verification, SquashFS packaging, Ed25519 signing, and submission to
 
 No signing key is required for PR checks (`verify-only: 'true'`). Defaults to the
 `icewhale-linux-amd64` ARC runner (override via `runs-on` if needed) and
-automatically downloads the pinned `raw-pack-v0.1.0-rc.3` binary from OSS with
+automatically downloads the pinned `raw-pack-v0.1.0` binary from OSS with
 SHA-256 verification:
 
 ```yaml
@@ -287,7 +287,7 @@ jobs:
 Accepts either `sysroot` or a GoReleaser `.tar.gz` `archive` (rejecting tar
 path traversal and escaping symlinks). By default it automatically downloads,
 SHA-256-verifies, and caches (in `RUNNER_TOOL_CACHE` when available) the pinned
-`raw-pack-v0.1.0-rc.3` binary for the host runner (`linux/amd64`, `linux/arm64`,
+`raw-pack-v0.1.0` binary for the host runner (`linux/amd64`, `linux/arm64`,
 `darwin/arm64`) with zero boilerplate. Override binary resolution if needed via
 `binary-url` + `binary-sha256` (OSS or authenticated GitHub Release),
 `binary-path`, or `source-ref` (source build from `source-repo`):
