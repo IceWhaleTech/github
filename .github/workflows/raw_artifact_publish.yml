@@ -12,6 +12,11 @@ on:
       sha256:
         type: string
         required: true
+      meta-path:
+        type: string
+        required: false
+        default: ''
+        description: Optional path to zimaos-raw-pack .raw.meta.json sidecar (forwards Ed25519 signature and metadata)
       source-commit:
         type: string
         required: true
@@ -58,6 +63,7 @@ jobs:
           publish-token: ${{ secrets.E2E_RAW_PUBLISH_TOKEN }}
           package-url: ${{ inputs.package-url }}
           sha256: ${{ inputs.sha256 }}
+          meta-path: ${{ inputs.meta-path }}
           source-commit: ${{ inputs.source-commit }}
           source-ref: ${{ inputs.source-ref }}
           filename: ${{ inputs.filename }}

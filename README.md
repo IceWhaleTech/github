@@ -112,6 +112,7 @@ Add this step at the end of the job that builds the RAW file:
     platform-url: ${{ vars.E2E_PLATFORM_URL }}
     publish-token: ${{ secrets.E2E_RAW_PUBLISH_TOKEN }}
     package-path: dist/folio.raw
+    # meta-path: dist/folio.raw.meta.json (optional zimaos-raw-pack sidecar; forwards Ed25519 signature)
     # source-commit: actual 40-character build commit (defaults to checkout HEAD)
     # source-ref: refs/tags/v1.2.3 (defaults to github.ref)
     # expected-version: 1.2.3 (optional exact package version assertion)
@@ -181,7 +182,10 @@ source does not become a managed replica and is not deleted when the platform
 artifact is deleted.
 
 The Action accepts exactly one of `package-path` / `package-url`. URL mode requires
-`sha256`; local files are streamed and hashed automatically. `filename` preserves
+`sha256`; local files are streamed and hashed automatically. Optional `meta-path`
+forwards a `zimaos-raw-pack` `.raw.meta.json` sidecar (`schema_version`, `sha256`,
+`signature`, `signed`, and module metadata) into `payload.meta` /
+`X-E2E-RAW-Metadata` for end-to-end provenance and Ed25519 verification on e2e. `filename` preserves
 the original download name. The package manifest is authoritative for its version;
 git tags are recorded separately. The Action returns `task-id`, `sha256`, verified
 `artifact-id` and `artifact-url`, and writes a step summary. The reusable workflow

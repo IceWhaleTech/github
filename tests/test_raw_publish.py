@@ -152,6 +152,116 @@ class RawPublishTests(unittest.TestCase):
                 module.main()
         self.assertIn("task-id=raw-task-fixture", (self.root / "outputs").read_text())
 
+    def write_meta(self, obj, name="app.raw.meta.json"):
+        path = self.root / name
+        path.write_text(json.dumps(obj), encoding="utf-8")
+        return path
+
+    def test_omitted_meta_path_keeps_payload_unchanged(self):
+        self.run_client()
+        self.assertNotIn("meta", self.fixture["metadata"])
+
+    def test_valid_signed_meta_sidecar_upload_and_url_modes(self):
+        pkg_sha = hashlib.sha256(self.file.read_bytes()).hexdigest()
+        valid_sig = base64.b64encode(b"\x11" * 64).decode("ascii")
+        meta = {
+            "schema_version": 1,
+            "name": "zimaos_insights",
+            "version": "0.1.0-alpha14",
+            "arch": "amd64",
+            "sysext_level": 2,
+            "sha256": pkg_sha.upper(),
+            "signature": valid_sig,
+            "signed": True,
+        }
+        meta_path = self.write_meta(meta)
+
+        # File upload mode (X-E2E-RAW-Metadata header)
+        self.env["INPUT_META_PATH"] = str(meta_path)
+        self.run_client()
+        sent_meta = self.fixture["metadata"]["meta"]
+        self.assertEqual(sent_meta["sha256"], pkg_sha)
+        self.assertEqual(sent_meta["signature"], valid_sig)
+        self.assertTrue(sent_meta["signed"])
+
+        # URL mode (JSON body)
+        self.fixture["task"] = None
+        self.fixture["uploads"].clear()
+        self.env.update(
+            INPUT_PACKAGE_PATH="",
+            INPUT_PACKAGE_URL="https://packages.invalid/app.raw",
+            INPUT_SHA256=pkg_sha,
+            INPUT_META_PATH=str(meta_path),
+        )
+        self.run_client()
+        self.assertEqual(self.fixture["uploads"], [])
+        self.assertEqual(self.fixture["metadata"]["meta"]["sha256"], pkg_sha)
+        self.assertEqual(self.fixture["metadata"]["meta"]["signature"], valid_sig)
+
+    def test_valid_unsigned_meta_sidecar_is_accepted(self):
+        pkg_sha = hashlib.sha256(self.file.read_bytes()).hexdigest()
+        meta_path = self.write_meta({
+            "schema_version": 1,
+            "name": "zimaos_insights",
+            "version": "0.1.0",
+            "sha256": pkg_sha,
+            "signed": False,
+        })
+        self.env["INPUT_META_PATH"] = str(meta_path)
+        self.run_client()
+        self.assertFalse(self.fixture["metadata"]["meta"]["signed"])
+        self.assertEqual(self.fixture["metadata"]["meta"]["sha256"], pkg_sha)
+
+    def test_meta_sidecar_rejects_mismatched_sha256_invalid_sig_and_corrupt_files(self):
+        pkg_sha = hashlib.sha256(self.file.read_bytes()).hexdigest()
+
+        # Mismatched sha256
+        bad_sha_meta = self.write_meta({"schema_version": 1, "sha256": "0" * 64, "signed": False}, "bad_sha.meta.json")
+        self.env["INPUT_META_PATH"] = str(bad_sha_meta)
+        with self.assertRaisesRegex(module.PublishError, "does not match package sha256"):
+            self.run_client()
+
+        # signed=True with missing signature
+        missing_sig = self.write_meta({"schema_version": 1, "sha256": pkg_sha, "signed": True}, "missing_sig.meta.json")
+        self.env["INPUT_META_PATH"] = str(missing_sig)
+        with self.assertRaisesRegex(module.PublishError, "signature is missing"):
+            self.run_client()
+
+        # Invalid signature length (not 64 bytes)
+        short_sig = self.write_meta({
+            "schema_version": 1,
+            "sha256": pkg_sha,
+            "signed": True,
+            "signature": base64.b64encode(b"short").decode("ascii"),
+        }, "short_sig.meta.json")
+        self.env["INPUT_META_PATH"] = str(short_sig)
+        with self.assertRaisesRegex(module.PublishError, "64-byte Ed25519 signature"):
+            self.run_client()
+
+        # Missing file
+        self.env["INPUT_META_PATH"] = str(self.root / "nonexistent.meta.json")
+        with self.assertRaisesRegex(module.PublishError, "not a regular file"):
+            self.run_client()
+
+        # Corrupt JSON
+        corrupt = self.root / "corrupt.meta.json"
+        corrupt.write_text("{bad json", encoding="utf-8")
+        self.env["INPUT_META_PATH"] = str(corrupt)
+        with self.assertRaisesRegex(module.PublishError, "valid JSON"):
+            self.run_client()
+
+        # Unsupported schema_version
+        bad_schema = self.write_meta({"schema_version": 99, "sha256": pkg_sha}, "bad_schema.meta.json")
+        self.env["INPUT_META_PATH"] = str(bad_schema)
+        with self.assertRaisesRegex(module.PublishError, "schema_version"):
+            self.run_client()
+
+        # X-E2E-RAW-Metadata > 16384 bytes rejected cleanly on file upload
+        oversized = self.write_meta({"schema_version": 1, "sha256": pkg_sha, "extra": "x" * 16000}, "huge.meta.json")
+        self.env["INPUT_META_PATH"] = str(oversized)
+        with self.assertRaisesRegex(module.PublishError, "16384"):
+            self.run_client()
+
 
 if __name__ == "__main__":
     unittest.main()
