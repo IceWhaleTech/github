@@ -414,5 +414,21 @@ class PackRawTests(unittest.TestCase):
             )
 
 
+    def test_pinned_default_prebuilt_binaries(self):
+        self.assertEqual(module.DEFAULT_RAW_PACK_VERSION, "raw-pack-v0.1.0")
+        self.assertEqual(
+            set(module.DEFAULT_PREBUILT_BINARIES.keys()),
+            {("linux", "amd64"), ("linux", "arm64"), ("darwin", "arm64")},
+        )
+        for (os_name, arch), (url, digest) in module.DEFAULT_PREBUILT_BINARIES.items():
+            self.assertEqual(
+                url,
+                "https://casaos.oss-cn-shanghai.aliyuncs.com/IceWhaleTech/"
+                f"ZimaOS-AppManagement/releases/download/raw-pack-v0.1.0/"
+                f"{os_name}-{arch}-zimaos-raw-pack-v0.1.0",
+            )
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+
+
 if __name__ == "__main__":
     unittest.main()

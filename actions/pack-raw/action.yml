@@ -41,7 +41,7 @@ inputs:
     description: Optional path to a pre-installed zimaos-raw-pack executable (mutually exclusive with binary-url and source-ref)
     default: ''
   binary-url:
-    description: Optional HTTP(S) URL override for a prebuilt zimaos-raw-pack binary (requires binary-sha256; defaults to pinned OSS raw-pack-v0.1.0-rc.3)
+    description: Optional HTTP(S) URL override for a prebuilt zimaos-raw-pack binary (requires binary-sha256; defaults to pinned OSS raw-pack-v0.1.0)
     default: ''
   binary-sha256:
     description: Required lowercase SHA-256 checksum when binary-url is set
