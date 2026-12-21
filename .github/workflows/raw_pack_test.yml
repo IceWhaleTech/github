@@ -1,0 +1,39 @@
+name: RAW pack & Developer Center publisher checks
+on:
+  pull_request:
+    paths:
+      - actions/pack-raw/**
+      - actions/publish-developer-release/**
+      - tests/test_pack_raw.py
+      - tests/test_publish_developer_release.py
+      - .github/workflows/raw_pack_check.yml
+      - .github/workflows/raw_pack_test.yml
+  push:
+    branches: [main]
+    paths:
+      - actions/pack-raw/**
+      - actions/publish-developer-release/**
+      - tests/test_pack_raw.py
+      - tests/test_publish_developer_release.py
+      - .github/workflows/raw_pack_check.yml
+      - .github/workflows/raw_pack_test.yml
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Run Python action unit tests
+        run: python3 -m unittest discover -s tests -v
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25'
+          cache: false
+      - name: Validate RAW pack workflows
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$(go env GOPATH)/bin/actionlint" -shellcheck= -pyflakes= .github/workflows/raw_pack_check.yml .github/workflows/raw_pack_test.yml

@@ -1,0 +1,119 @@
+name: Check ZimaOS RAW Module Admission
+
+on:
+  workflow_call:
+    inputs:
+      sysroot:
+        description: Path to module sysroot directory (mutually exclusive with archive)
+        required: false
+        type: string
+        default: build/sysroot
+      archive:
+        description: Optional path to GoReleaser .tar.gz archive (clears sysroot when set)
+        required: false
+        type: string
+        default: ''
+      name:
+        description: Module package name (e.g. zimaos_insights)
+        required: true
+        type: string
+      version:
+        description: Module SemVer version to validate
+        required: false
+        type: string
+        default: '0.0.0-pr'
+      arch:
+        description: Target architecture (amd64 or arm64)
+        required: false
+        type: string
+        default: amd64
+      sysext-level:
+        description: Target OS SYSEXT_LEVEL integer
+        required: false
+        type: string
+        default: '2'
+      set-version:
+        description: Inject version into manifest before validating (true or false)
+        required: false
+        type: boolean
+        default: false
+      binary-path:
+        description: Optional pre-installed zimaos-raw-pack path
+        required: false
+        type: string
+        default: ''
+      binary-url:
+        description: Optional HTTP(S) URL for prebuilt zimaos-raw-pack binary
+        required: false
+        type: string
+        default: ''
+      binary-sha256:
+        description: Required SHA-256 checksum when binary-url is provided
+        required: false
+        type: string
+        default: ''
+      source-repo:
+        description: Repository containing ./cmd/zimaos-raw-pack for source fallback builds
+        required: false
+        type: string
+        default: IceWhaleTech/ZimaOS-AppManagement
+      source-ref:
+        description: Optional git ref to force building zimaos-raw-pack from source-repo
+        required: false
+        type: string
+        default: ''
+      runs-on:
+        description: Runner label (defaults to icewhale-linux-amd64 ARC runner)
+        required: false
+        type: string
+        default: icewhale-linux-amd64
+    secrets:
+      API_TOKEN_GITHUB:
+        description: Optional token for private binary-url downloads or source-repo cloning
+        required: false
+    outputs:
+      manifest-format:
+        description: Detected manifest format (v1 or legacy)
+        value: ${{ jobs.check.outputs.manifest-format }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Verify RAW module admission gates
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 15
+    outputs:
+      manifest-format: ${{ steps.check.outputs.manifest-format }}
+    steps:
+      - name: Checkout caller repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Go for source fallback
+        if: inputs.source-ref != ''
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.25'
+          cache: false
+
+      - name: Verify ZimaOS RAW module
+        id: check
+        uses: IceWhaleTech/github/actions/pack-raw@pack-raw-v1.0.0
+        with:
+          sysroot: ${{ inputs.archive == '' && inputs.sysroot || '' }}
+          archive: ${{ inputs.archive }}
+          name: ${{ inputs.name }}
+          version: ${{ inputs.version }}
+          arch: ${{ inputs.arch }}
+          sysext-level: ${{ inputs.sysext-level }}
+          verify-only: 'true'
+          set-version: ${{ inputs.set-version && 'true' || 'false' }}
+          binary-path: ${{ inputs.binary-path }}
+          binary-url: ${{ inputs.binary-url }}
+          binary-sha256: ${{ inputs.binary-sha256 }}
+          github-token: ${{ secrets.API_TOKEN_GITHUB }}
+          source-repo: ${{ inputs.source-repo }}
+          source-ref: ${{ inputs.source-ref }}

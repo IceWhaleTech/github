@@ -1,0 +1,68 @@
+name: Publish Release to ZimaOS Developer Center
+description: Create a release, upload .raw artifacts, run 5-layer admission validation, and submit for Ed25519 notarization
+inputs:
+  developers-url:
+    description: ZimaOS Developer Center base URL (e.g. https://developers.zimaos.com)
+    required: true
+  publish-token:
+    description: Scoped CI publish token (zdev_...) with release:push scope
+    required: true
+  app-id:
+    description: Registered application ID in ZimaOS Developer Center
+    required: true
+  version:
+    description: Release SemVer version (leading v is stripped automatically)
+    required: true
+  channel:
+    description: Target distribution channel (dev, beta, or stable)
+    default: dev
+  manifest-path:
+    description: Path to Manifest v1 JSON file (usr/share/casaos/modules/<name>.json)
+    required: true
+  amd64-raw:
+    description: Path to amd64 .raw SquashFS artifact (at least one of amd64-raw or arm64-raw is required)
+    default: ''
+  arm64-raw:
+    description: Path to arm64 .raw SquashFS artifact (at least one of amd64-raw or arm64-raw is required)
+    default: ''
+  min-os-version:
+    description: Optional minimum ZimaOS version constraint (e.g. >=2.0.0)
+    default: ''
+  changelog:
+    description: Optional release changelog summary
+    default: ''
+  submit:
+    description: Submit the validated release for administrator review and Ed25519 notarization (true or false)
+    default: 'true'
+  timeout:
+    description: Per-request HTTP timeout in seconds
+    default: '120'
+outputs:
+  release-id:
+    description: Created Developer Center release ID
+    value: ${{ steps.publish.outputs.release-id }}
+  status:
+    description: Final release status (draft or pending_review)
+    value: ${{ steps.publish.outputs.status }}
+  admission-passed:
+    description: Whether automated 5-layer admission validation passed (true or false)
+    value: ${{ steps.publish.outputs.admission-passed }}
+runs:
+  using: composite
+  steps:
+    - id: publish
+      shell: bash
+      env:
+        INPUT_DEVELOPERS_URL: ${{ inputs.developers-url }}
+        INPUT_PUBLISH_TOKEN: ${{ inputs.publish-token }}
+        INPUT_APP_ID: ${{ inputs.app-id }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_CHANNEL: ${{ inputs.channel }}
+        INPUT_MANIFEST_PATH: ${{ inputs.manifest-path }}
+        INPUT_AMD64_RAW: ${{ inputs.amd64-raw }}
+        INPUT_ARM64_RAW: ${{ inputs.arm64-raw }}
+        INPUT_MIN_OS_VERSION: ${{ inputs.min-os-version }}
+        INPUT_CHANGELOG: ${{ inputs.changelog }}
+        INPUT_SUBMIT: ${{ inputs.submit }}
+        INPUT_TIMEOUT: ${{ inputs.timeout }}
+      run: python3 "$GITHUB_ACTION_PATH/publish.py"
