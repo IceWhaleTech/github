@@ -16,6 +16,9 @@ inputs:
   sha256:
     description: Required for URL publication; local files are hashed automatically
     default: ''
+  meta-path:
+    description: Optional path to zimaos-raw-pack .raw.meta.json sidecar (forwards Ed25519 signature and metadata to e2e)
+    default: ''
   filename:
     description: Original RAW filename; defaults to path or URL basename
     default: ''
@@ -58,6 +61,7 @@ runs:
         INPUT_PACKAGE_PATH: ${{ inputs.package-path }}
         INPUT_PACKAGE_URL: ${{ inputs.package-url }}
         INPUT_SHA256: ${{ inputs.sha256 }}
+        INPUT_META_PATH: ${{ inputs.meta-path }}
         INPUT_FILENAME: ${{ inputs.filename }}
         INPUT_EXPECTED_VERSION: ${{ inputs.expected-version }}
         INPUT_SOURCE_COMMIT: ${{ inputs.source-commit }}
