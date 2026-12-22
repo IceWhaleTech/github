@@ -4,8 +4,10 @@ on:
     paths:
       - actions/pack-raw/**
       - actions/publish-developer-release/**
+      - actions/release-native-module/**
       - tests/test_pack_raw.py
       - tests/test_publish_developer_release.py
+      - tests/test_release_native_module.py
       - .github/workflows/raw_pack_check.yml
       - .github/workflows/raw_pack_test.yml
   push:
@@ -13,8 +15,10 @@ on:
     paths:
       - actions/pack-raw/**
       - actions/publish-developer-release/**
+      - actions/release-native-module/**
       - tests/test_pack_raw.py
       - tests/test_publish_developer_release.py
+      - tests/test_release_native_module.py
       - .github/workflows/raw_pack_check.yml
       - .github/workflows/raw_pack_test.yml
 permissions:

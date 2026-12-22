@@ -1,0 +1,278 @@
+name: Release ZimaOS Native Module
+description: Verify signed .raw artifacts, generate checksums & multi-region mirrors, upload to OSS, publish to ZimaOS Developer Center, create a notes-only GitHub Release, and report to ZimaOS E2E
+inputs:
+  app-id:
+    description: Registered ZimaOS Developer Center app ID (e.g. zimaos_insights, zimaos-wiki)
+    required: true
+  version:
+    description: Release SemVer version (leading v is stripped automatically)
+    required: true
+  release-tag:
+    description: Git release tag used for OSS directory, GitHub Release, and E2E reporting (defaults to github.ref_name on tags, else v<version>)
+    default: ''
+  artifact-version:
+    description: Version token used in default linux-<arch>-<app-id>-<artifact-version>.raw filenames (defaults to release-tag)
+    default: ''
+  dist-dir:
+    description: Directory containing signed .raw and .raw.meta.json artifacts
+    default: dist
+  arches:
+    description: Comma-separated architectures to verify and publish (amd64, arm64, or amd64,arm64)
+    default: amd64,arm64
+  amd64-raw:
+    description: Optional explicit path to amd64 .raw file (overrides dist-dir/linux-amd64-<app-id>-<artifact-version>.raw)
+    default: ''
+  arm64-raw:
+    description: Optional explicit path to arm64 .raw file (overrides dist-dir/linux-arm64-<app-id>-<artifact-version>.raw)
+    default: ''
+  manifest-path:
+    description: Optional Manifest v1 JSON path; when omitted, publish-developer-release auto-extracts usr/share/casaos/modules/<app-id>.json from the .raw image
+    default: ''
+  icon-path:
+    description: Optional application icon path; when omitted, auto-extracted from the .raw image
+    default: ''
+  sync-icon:
+    description: Sync application icon to ZimaOS Developer Center (true or false)
+    default: 'true'
+  min-os-version:
+    description: Optional minimum ZimaOS version constraint (e.g. >=2.0.0)
+    default: ''
+  changelog:
+    description: Optional inline release changelog (mutually exclusive with changelog-file and changelog-i18n-json)
+    default: ''
+  changelog-file:
+    description: Optional path to release changelog Markdown or JSON locale map (defaults to probing docs/releases/<release-tag>.md)
+    default: ''
+  changelog-i18n-json:
+    description: Optional JSON object mapping BCP-47 locales to changelog strings
+    default: ''
+  default-changelog-locale:
+    description: Default BCP-47 locale for single-file or inline changelog
+    default: en
+  changelog-fallback:
+    description: Fallback behavior when changelog file is absent (git or none)
+    default: git
+  oss-key-id:
+    description: Aliyun OSS AccessKey ID; OSS upload runs when both oss-key-id and oss-key-secret are provided
+    default: ''
+  oss-key-secret:
+    description: Aliyun OSS AccessKey Secret
+    default: ''
+  oss-region:
+    description: Aliyun OSS region
+    default: oss-cn-shanghai
+  oss-bucket:
+    description: Aliyun OSS bucket name
+    default: casaos
+  oss-project-path:
+    description: OSS object prefix path under bucket (defaults to github.repository, e.g. IceWhaleTech/ZimaOS-Insights)
+    default: ''
+  oss-base-url:
+    description: Optional explicit public OSS download base URL override
+    default: ''
+  oss-extra-files:
+    description: Optional newline-separated extra local files to include in checksums.txt and upload to OSS
+    default: ''
+  developers-url:
+    description: ZimaOS Developer Center base URL
+    default: https://developers.zimaos.com
+  developers-token:
+    description: Scoped CI publish token (zdev_...); Developer Center publication runs when provided
+    default: ''
+  developers-channel:
+    description: Target Developer Center channel (dev, beta, stable, or auto)
+    default: auto
+  developers-submit:
+    description: Submit validated release for review and notarization (true or false)
+    default: 'true'
+  developers-timeout:
+    description: Per-request HTTP timeout in seconds for Developer Center API
+    default: '120'
+  multipart-threshold-mb:
+    description: Artifact size threshold in MiB above which R2 multipart upload is used (0 to force multipart)
+    default: '50'
+  multipart-part-size-mb:
+    description: Chunk size in MiB for R2 multipart uploads (5-64 MiB)
+    default: '16'
+  create-github-release:
+    description: Publish or update a notes-only GitHub Release with checksums (true or false)
+    default: 'true'
+  github-token:
+    description: GitHub token for creating/updating the notes-only GitHub Release
+    default: ${{ github.token }}
+  github-release-title:
+    description: Optional GitHub Release title override (defaults to release-tag)
+    default: ''
+  e2e-platform-url:
+    description: ZimaOS E2E platform base URL; E2E steps run when paired with the corresponding token
+    default: ''
+  e2e-raw-publish-token:
+    description: Scoped E2E RAW publisher token for publish-raw
+    default: ''
+  e2e-component-token:
+    description: Scoped E2E OS component publisher token for report-component-release
+    default: ''
+  e2e-package:
+    description: Optional Buildroot package name for E2E component reporting (defaults to app-id with _ replaced by -)
+    default: ''
+  e2e-source-branch:
+    description: Optional source branch override for E2E component reporting
+    default: ''
+  e2e-record-only:
+    description: Archive E2E component release without triggering OS builds (true or false)
+    default: 'false'
+  e2e-immediate:
+    description: Bypass E2E OS build debounce window (true or false)
+    default: 'false'
+outputs:
+  version:
+    description: Normalized SemVer version (without leading v)
+    value: ${{ steps.prepare.outputs.version }}
+  release-tag:
+    description: Resolved release tag
+    value: ${{ steps.prepare.outputs.release_tag }}
+  checksums-path:
+    description: Path to generated checksums.txt
+    value: ${{ steps.prepare.outputs.checksums_path }}
+  downloads-path:
+    description: Path to generated builtin-downloads.json
+    value: ${{ steps.prepare.outputs.downloads_path }}
+  external-mirrors-json:
+    description: JSON map of architecture to external mirror URLs
+    value: ${{ steps.prepare.outputs.external_mirrors_json }}
+  developer-release-id:
+    description: ZimaOS Developer Center release ID (empty when Developer Center publish is skipped)
+    value: ${{ steps.developers.outputs.release-id }}
+  developer-status:
+    description: ZimaOS Developer Center release status
+    value: ${{ steps.developers.outputs.status }}
+  developer-icon-url:
+    description: Synced application icon URL in ZimaOS Developer Center
+    value: ${{ steps.developers.outputs.icon-url }}
+  e2e-component-release-id:
+    description: Archived component release ID in ZimaOS E2E (empty when E2E component report is skipped)
+    value: ${{ steps.e2e_component.outputs.release-id }}
+runs:
+  using: composite
+  steps:
+    - id: prepare
+      shell: bash
+      env:
+        INPUT_APP_ID: ${{ inputs.app-id }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_RELEASE_TAG: ${{ inputs.release-tag }}
+        INPUT_ARTIFACT_VERSION: ${{ inputs.artifact-version }}
+        INPUT_DIST_DIR: ${{ inputs.dist-dir }}
+        INPUT_ARCHES: ${{ inputs.arches }}
+        INPUT_AMD64_RAW: ${{ inputs.amd64-raw }}
+        INPUT_ARM64_RAW: ${{ inputs.arm64-raw }}
+        INPUT_OSS_ENABLED: ${{ inputs.oss-key-id != '' && inputs.oss-key-secret != '' }}
+        INPUT_OSS_REGION: ${{ inputs.oss-region }}
+        INPUT_OSS_BUCKET: ${{ inputs.oss-bucket }}
+        INPUT_OSS_PROJECT_PATH: ${{ inputs.oss-project-path }}
+        INPUT_OSS_BASE_URL: ${{ inputs.oss-base-url }}
+        INPUT_OSS_EXTRA_FILES: ${{ inputs.oss-extra-files }}
+        INPUT_CHANGELOG: ${{ inputs.changelog }}
+        INPUT_CHANGELOG_FILE: ${{ inputs.changelog-file }}
+        INPUT_CHANGELOG_I18N_JSON: ${{ inputs.changelog-i18n-json }}
+        INPUT_CHANGELOG_FALLBACK: ${{ inputs.changelog-fallback }}
+        INPUT_E2E_PACKAGE: ${{ inputs.e2e-package }}
+        INPUT_GITHUB_RELEASE_TITLE: ${{ inputs.github-release-title }}
+      run: python3 "$GITHUB_ACTION_PATH/prepare.py"
+
+    - id: oss_upload
+      if: ${{ inputs.oss-key-id != '' && inputs.oss-key-secret != '' }}
+      uses: IceWhaleTech/oss-action@v1.0.4
+      with:
+        key-id: ${{ inputs.oss-key-id }}
+        key-secret: ${{ inputs.oss-key-secret }}
+        region: ${{ inputs.oss-region }}
+        bucket: ${{ inputs.oss-bucket }}
+        assets: ${{ steps.prepare.outputs.oss_assets }}
+
+    - id: developers
+      if: ${{ inputs.developers-token != '' }}
+      shell: bash
+      env:
+        INPUT_DEVELOPERS_URL: ${{ inputs.developers-url }}
+        INPUT_PUBLISH_TOKEN: ${{ inputs.developers-token }}
+        INPUT_APP_ID: ${{ inputs.app-id }}
+        INPUT_VERSION: ${{ steps.prepare.outputs.version }}
+        INPUT_CHANNEL: ${{ inputs.developers-channel }}
+        INPUT_MANIFEST_PATH: ${{ inputs.manifest-path }}
+        INPUT_AMD64_RAW: ${{ steps.prepare.outputs.amd64_raw }}
+        INPUT_ARM64_RAW: ${{ steps.prepare.outputs.arm64_raw }}
+        INPUT_MIN_OS_VERSION: ${{ inputs.min-os-version }}
+        INPUT_CHANGELOG: ${{ inputs.changelog }}
+        INPUT_CHANGELOG_FILE: ${{ steps.prepare.outputs.resolved_changelog_file }}
+        INPUT_CHANGELOG_I18N_JSON: ${{ inputs.changelog-i18n-json }}
+        INPUT_DEFAULT_CHANGELOG_LOCALE: ${{ inputs.default-changelog-locale }}
+        INPUT_CHANGELOG_FALLBACK: ${{ inputs.changelog-fallback }}
+        INPUT_EXTERNAL_MIRRORS_JSON: ${{ steps.prepare.outputs.external_mirrors_json }}
+        INPUT_SUBMIT: ${{ inputs.developers-submit }}
+        INPUT_TIMEOUT: ${{ inputs.developers-timeout }}
+        INPUT_ICON_PATH: ${{ inputs.icon-path }}
+        INPUT_SYNC_ICON: ${{ inputs.sync-icon }}
+        INPUT_MULTIPART_THRESHOLD_MB: ${{ inputs.multipart-threshold-mb }}
+        INPUT_MULTIPART_PART_SIZE_MB: ${{ inputs.multipart-part-size-mb }}
+      run: python3 "$GITHUB_ACTION_PATH/../publish-developer-release/publish.py"
+
+    - id: github_release
+      if: ${{ inputs.create-github-release == 'true' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        RELEASE_TAG: ${{ steps.prepare.outputs.release_tag }}
+        RELEASE_TITLE: ${{ steps.prepare.outputs.github_release_title }}
+        NOTES_PATH: ${{ steps.prepare.outputs.github_notes_path }}
+        IS_PRERELEASE: ${{ steps.prepare.outputs.is_prerelease }}
+      run: |
+        set -euo pipefail
+        if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+          gh release edit "$RELEASE_TAG" --draft=false --title "$RELEASE_TITLE" --notes-file "$NOTES_PATH"
+        else
+          args=("$RELEASE_TAG" --verify-tag --title "$RELEASE_TITLE" --notes-file "$NOTES_PATH")
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "${args[@]}"
+        fi
+
+    - id: e2e_publish_raw_amd64
+      if: ${{ inputs.e2e-platform-url != '' && inputs.e2e-raw-publish-token != '' && steps.prepare.outputs.amd64_raw != '' }}
+      shell: bash
+      env:
+        INPUT_PLATFORM_URL: ${{ inputs.e2e-platform-url }}
+        INPUT_PUBLISH_TOKEN: ${{ inputs.e2e-raw-publish-token }}
+        INPUT_PACKAGE_PATH: ${{ steps.prepare.outputs.amd64_raw }}
+        INPUT_META_PATH: ${{ steps.prepare.outputs.amd64_meta }}
+        INPUT_EXPECTED_VERSION: ${{ steps.prepare.outputs.version }}
+      run: python3 "$GITHUB_ACTION_PATH/../publish-raw/publish.py"
+
+    - id: e2e_publish_raw_arm64
+      if: ${{ inputs.e2e-platform-url != '' && inputs.e2e-raw-publish-token != '' && steps.prepare.outputs.arm64_raw != '' }}
+      shell: bash
+      env:
+        INPUT_PLATFORM_URL: ${{ inputs.e2e-platform-url }}
+        INPUT_PUBLISH_TOKEN: ${{ inputs.e2e-raw-publish-token }}
+        INPUT_PACKAGE_PATH: ${{ steps.prepare.outputs.arm64_raw }}
+        INPUT_META_PATH: ${{ steps.prepare.outputs.arm64_meta }}
+        INPUT_EXPECTED_VERSION: ${{ steps.prepare.outputs.version }}
+      run: python3 "$GITHUB_ACTION_PATH/../publish-raw/publish.py"
+
+    - id: e2e_component
+      if: ${{ inputs.e2e-platform-url != '' && inputs.e2e-component-token != '' }}
+      shell: bash
+      env:
+        INPUT_PLATFORM_URL: ${{ inputs.e2e-platform-url }}
+        INPUT_PUBLISH_TOKEN: ${{ inputs.e2e-component-token }}
+        INPUT_PACKAGE: ${{ steps.prepare.outputs.e2e_package }}
+        INPUT_VERSION: ${{ steps.prepare.outputs.release_tag }}
+        INPUT_TITLE: ${{ steps.prepare.outputs.github_release_title }}
+        INPUT_DOWNLOADS_FILE: ${{ steps.prepare.outputs.downloads_path }}
+        INPUT_RELEASE_NOTES_FILE: ${{ steps.prepare.outputs.e2e_notes_file }}
+        INPUT_SOURCE_BRANCH: ${{ inputs.e2e-source-branch }}
+        INPUT_PRERELEASE: 'auto'
+        INPUT_RECORD_ONLY: ${{ inputs.e2e-record-only }}
+        INPUT_IMMEDIATE: ${{ inputs.e2e-immediate }}
+      run: python3 "$GITHUB_ACTION_PATH/../report-component-release/report.py"

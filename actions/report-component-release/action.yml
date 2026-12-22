@@ -28,6 +28,9 @@ inputs:
   release-notes:
     description: Optional inline release notes fallback when no release-notes-file exists
     default: ''
+  downloads-file:
+    description: Optional path to builtin-downloads.json mapping amd64/arm64 to {url, mirrors?, sha256, signature}
+    default: ''
   release-url:
     description: Optional release page URL; defaults to GitHub tag release URL
     default: ''
@@ -98,6 +101,7 @@ runs:
         INPUT_TITLE: ${{ inputs.title }}
         INPUT_RELEASE_NOTES_FILE: ${{ inputs.release-notes-file }}
         INPUT_RELEASE_NOTES: ${{ inputs.release-notes }}
+        INPUT_DOWNLOADS_FILE: ${{ inputs.downloads-file }}
         INPUT_RELEASE_URL: ${{ inputs.release-url }}
         INPUT_COMPARE_URL: ${{ inputs.compare-url }}
         INPUT_WORKFLOW_URL: ${{ inputs.workflow-url }}

@@ -206,6 +206,66 @@ class ReportComponentReleaseTest(unittest.TestCase):
         self.assertIn("HTTP 403", str(ctx.exception))
         self.assertNotIn("ospub_never_leak_me", str(ctx.exception))
 
+    def test_downloads_file_attached_and_validated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            downloads_path = Path(tmp) / "builtin-downloads.json"
+            downloads_data = {
+                "amd64": {
+                    "url": "https://dl-apac.zimaos.com/modules/zimaos_insights/1.2.3/zimaos_insights-1.2.3-amd64.raw",
+                    "mirrors": [
+                        "https://casaos.oss-cn-shanghai.aliyuncs.com/IceWhaleTech/ZimaOS-Insights/releases/download/v1.2.3/linux-amd64-zimaos_insights-v1.2.3.raw",
+                        "https://dl-enam.zimaos.com/modules/zimaos_insights/1.2.3/zimaos_insights-1.2.3-amd64.raw",
+                    ],
+                    "sha256": "A" * 64,
+                    "signature": "ed25519-sig-amd64",
+                },
+                "arm64": {
+                    "url": "https://dl-apac.zimaos.com/modules/zimaos_insights/1.2.3/zimaos_insights-1.2.3-arm64.raw",
+                    "sha256": "b" * 64,
+                    "signature": "ed25519-sig-arm64",
+                },
+            }
+            downloads_path.write_text(json.dumps(downloads_data), encoding="utf-8")
+
+            env = {
+                "INPUT_PLATFORM_URL": f"http://127.0.0.1:{self.port}",
+                "INPUT_PUBLISH_TOKEN": "ospub_test_secret",
+                "INPUT_PACKAGE": "zimaos-insights",
+                "INPUT_DOWNLOADS_FILE": "builtin-downloads.json",
+                "GITHUB_REPOSITORY": "IceWhaleTech/ZimaOS-Insights",
+                "GITHUB_REF_NAME": "v1.2.3",
+                "GITHUB_SHA": "abc123def456",
+            }
+            _, _, payload = report.build_payload(env=env, cwd=tmp)
+            self.assertEqual(payload["downloads"]["amd64"]["sha256"], "a" * 64)
+            self.assertEqual(payload["downloads"]["amd64"]["signature"], "ed25519-sig-amd64")
+            self.assertEqual(len(payload["downloads"]["amd64"]["mirrors"]), 2)
+            self.assertNotIn("mirrors", payload["downloads"]["arm64"])
+
+            # Without downloads-file, payload omits downloads for backward compatibility
+            env_without = dict(env)
+            env_without.pop("INPUT_DOWNLOADS_FILE")
+            _, _, payload_without = report.build_payload(env=env_without, cwd=tmp)
+            self.assertNotIn("downloads", payload_without)
+
+            # Invalid cases fail cleanly
+            for name, content in (
+                ("empty_obj", "{}"),
+                ("bad_arch", json.dumps({"riscv64": {"url": "https://a/b.raw", "sha256": "a" * 64, "signature": "s"}})),
+                ("bad_url", json.dumps({"amd64": {"url": "ftp://a/b.raw", "sha256": "a" * 64, "signature": "s"}})),
+                ("bad_sha", json.dumps({"amd64": {"url": "https://a/b.raw", "sha256": "short", "signature": "s"}})),
+                ("empty_sig", json.dumps({"amd64": {"url": "https://a/b.raw", "sha256": "a" * 64, "signature": "  "}})),
+                ("bad_mirror", json.dumps({"amd64": {"url": "https://a/b.raw", "mirrors": ["not-a-url"], "sha256": "a" * 64, "signature": "s"}})),
+            ):
+                with self.subTest(case=name):
+                    bad_file = Path(tmp) / f"bad-{name}.json"
+                    bad_file.write_text(content, encoding="utf-8")
+                    with self.assertRaises(report.ReportError):
+                        report.load_downloads_file(str(bad_file))
+
+            with self.assertRaisesRegex(report.ReportError, "not found or empty"):
+                report.load_downloads_file(str(Path(tmp) / "missing.json"))
+
 
 if __name__ == "__main__":
     unittest.main()
