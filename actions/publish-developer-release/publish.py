@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -16,14 +17,22 @@ import urllib.request
 APP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$")
 RELEASE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 VALID_CHANNELS = ("dev", "beta", "stable", "auto")
+VALID_CHANGELOG_FALLBACKS = ("none", "git")
 MAX_ICON_BYTES = 2 * 1024 * 1024
 UNSQUASHFS_TIMEOUT = 30
 SVG_PREFIXES = ("<svg", "<?xml", "<!doctype svg", "<!--")
 MODULES_PREFIX = "usr/share/casaos/www/modules/"
+MANIFEST_PREFIX = "usr/share/casaos/modules/"
 LOCALE_TAG_RE = re.compile(r"^([A-Za-z]{2,3})(?:-([A-Za-z]{4}))?(?:-([A-Za-z]{2}|[0-9]{3}))?$")
 MAX_CHANGELOG_LOCALES = 32
 MAX_CHANGELOG_ENTRY_CHARS = 65536
 MAX_CHANGELOG_TOTAL_CHARS = 524288
+DEFAULT_MULTIPART_THRESHOLD_MB = 50
+DEFAULT_MULTIPART_PART_SIZE_MB = 16
+MIN_MULTIPART_PART_SIZE_MB = 5
+MAX_MULTIPART_PART_SIZE_MB = 64
+MULTIPART_PART_RETRIES = 3
+MULTIPART_RETRY_DELAY_SECONDS = 2
 
 
 class PublishError(Exception):
@@ -64,7 +73,7 @@ class Client:
         req_headers = {
             "Authorization": "Bearer " + self.token,
             "Accept": "application/json",
-            "User-Agent": "IceWhaleTech-publish-developer-release/1.0",
+            "User-Agent": "IceWhaleTech-publish-developer-release/1.2",
             **(headers or {}),
         }
         req = urllib.request.Request(self.base + path, data=body, method=method, headers=req_headers)
@@ -263,7 +272,61 @@ def _backfill_legacy_changelogs(i18n_map):
     return changelog, changelog_zh
 
 
-def resolve_changelogs(changelog_inline, changelog_file_in, changelog_i18n_json_in, default_locale_in):
+def _run_git(args, cwd=None):
+    try:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    return proc.stdout.strip()
+
+
+def generate_git_changelog(cwd=None):
+    prev_tag = _run_git(["describe", "--tags", "--abbrev=0", "HEAD^"], cwd=cwd)
+    log_range = [f"{prev_tag}..HEAD"] if prev_tag else []
+    text = _run_git(
+        ["log", "--no-merges", "--max-count=50", "--pretty=format:- %s (%h)", *log_range],
+        cwd=cwd,
+    )
+    if not text:
+        text = _run_git(
+            ["log", "--max-count=20", "--pretty=format:- %s (%h)", *log_range],
+            cwd=cwd,
+        )
+    text = text.strip()
+    if len(text) > MAX_CHANGELOG_ENTRY_CHARS:
+        text = text[: MAX_CHANGELOG_ENTRY_CHARS - 20].rstrip() + "\n...(truncated)"
+    return text
+
+
+def _format_single_changelog(text, default_locale):
+    if default_locale == "en":
+        return text, "", None, ["en"]
+    i18n = normalize_changelog_i18n({default_locale: text})
+    changelog, changelog_zh = _backfill_legacy_changelogs(i18n)
+    return changelog, changelog_zh, i18n, list(i18n.keys())
+
+
+def resolve_changelogs(
+    changelog_inline,
+    changelog_file_in,
+    changelog_i18n_json_in,
+    default_locale_in,
+    changelog_fallback="none",
+    git_cwd=None,
+):
+    fallback = (changelog_fallback or "none").strip().lower()
+    if fallback not in VALID_CHANGELOG_FALLBACKS:
+        raise PublishError(f"Invalid changelog-fallback {changelog_fallback!r} (expected none or git)")
+
     provided = [
         name
         for name, val in (
@@ -295,6 +358,15 @@ def resolve_changelogs(changelog_inline, changelog_file_in, changelog_i18n_json_
     if changelog_file_in:
         path = Path(changelog_file_in)
         if not path.is_file():
+            if fallback == "git":
+                print(
+                    f"changelog-file not found ({path}); falling back to git commit log",
+                    flush=True,
+                )
+                git_notes = generate_git_changelog(cwd=git_cwd)
+                if git_notes:
+                    return _format_single_changelog(git_notes, default_locale)
+                return "", "", None, []
             raise PublishError(f"changelog-file is not a regular file: {path}")
         try:
             raw_text = path.read_text(encoding="utf-8")
@@ -349,6 +421,10 @@ def resolve_changelogs(changelog_inline, changelog_file_in, changelog_i18n_json_
             siblings_found = True
 
         if not raw_entries:
+            if fallback == "git":
+                git_notes = generate_git_changelog(cwd=git_cwd)
+                if git_notes:
+                    return _format_single_changelog(git_notes, default_locale)
             return "", "", None, []
         if not siblings_found and default_locale == "en":
             return base_text, "", None, ["en"]
@@ -357,11 +433,12 @@ def resolve_changelogs(changelog_inline, changelog_file_in, changelog_i18n_json_
         return changelog, changelog_zh, i18n, list(i18n.keys())
 
     if changelog_inline:
-        if default_locale == "en":
-            return changelog_inline, "", None, ["en"]
-        i18n = normalize_changelog_i18n({default_locale: changelog_inline})
-        changelog, changelog_zh = _backfill_legacy_changelogs(i18n)
-        return changelog, changelog_zh, i18n, list(i18n.keys())
+        return _format_single_changelog(changelog_inline, default_locale)
+
+    if fallback == "git":
+        git_notes = generate_git_changelog(cwd=git_cwd)
+        if git_notes:
+            return _format_single_changelog(git_notes, default_locale)
 
     return "", "", None, []
 
@@ -394,6 +471,158 @@ def parse_external_mirrors(raw_json):
             cleaned_urls.append(candidate)
         cleaned[arch.strip()] = cleaned_urls
     return cleaned or None
+
+
+def build_oss_external_mirrors(base_url, artifact_files):
+    if not base_url:
+        return None
+    if any(ch.isspace() for ch in base_url):
+        raise PublishError(f"oss-mirror-base-url must not contain whitespace: {base_url!r}")
+    parsed = urllib.parse.urlsplit(base_url)
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise PublishError(
+            "oss-mirror-base-url must be an HTTP(S) base URL without credentials, query, or fragment"
+        )
+    clean_base = base_url.rstrip("/")
+    return {arch: [f"{clean_base}/{art_path.name}"] for arch, art_path in artifact_files}
+
+
+def extract_manifest_from_raw(artifact_files, app_id):
+    unsquashfs = shutil.which("unsquashfs")
+    if not unsquashfs:
+        raise PublishError(
+            "manifest-path was omitted and unsquashfs is not installed; "
+            "provide manifest-path or install squashfs-tools"
+        )
+    manifest_rel = f"{MANIFEST_PREFIX}{app_id}.json"
+    for arch, raw_path in artifact_files:
+        try:
+            proc = subprocess.run(
+                [unsquashfs, "-cat", str(raw_path), manifest_rel],
+                capture_output=True,
+                timeout=UNSQUASHFS_TIMEOUT,
+            )
+        except (subprocess.TimeoutExpired, OSError) as err:
+            raise PublishError(
+                f"Failed running unsquashfs on {arch} artifact for {manifest_rel!r}: {err}"
+            ) from None
+        if proc.returncode == 0 and proc.stdout:
+            try:
+                parsed = json.loads(proc.stdout.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError) as err:
+                raise PublishError(
+                    f"Extracted manifest {manifest_rel!r} from {arch} artifact contains invalid JSON: {err}"
+                ) from None
+            if not isinstance(parsed, dict):
+                raise PublishError(
+                    f"Extracted manifest {manifest_rel!r} from {arch} artifact must be a JSON object"
+                )
+            print(f"Auto-extracted manifest from {arch}:{manifest_rel}", flush=True)
+            return parsed
+    raise PublishError(
+        f"manifest-path was omitted and {manifest_rel!r} could not be extracted from .raw artifacts"
+    )
+
+
+def upload_artifact_multipart(client, release_id, arch, art_path, local_sha, size_bytes, part_size_bytes):
+    start_resp = client.request_json(
+        "POST",
+        f"/api/v1/releases/{release_id}/artifacts/{arch}/multipart/start",
+        body=json.dumps({"expected_sha256": local_sha}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    upload_id = str(start_resp.get("upload_id", "")).strip() if isinstance(start_resp, dict) else ""
+    staging_key = str(start_resp.get("staging_key", "")).strip() if isinstance(start_resp, dict) else ""
+    if not upload_id or not staging_key:
+        raise PublishError("Developer Center returned invalid multipart upload session metadata")
+
+    effective_part_size = part_size_bytes
+    server_max = start_resp.get("max_part_size_bytes") if isinstance(start_resp, dict) else None
+    if isinstance(server_max, int) and server_max > 0:
+        effective_part_size = min(effective_part_size, server_max)
+
+    encoded_upload_id = urllib.parse.quote(upload_id, safe="")
+    encoded_key = urllib.parse.quote(staging_key, safe="")
+    total_parts = (size_bytes + effective_part_size - 1) // effective_part_size
+    print(
+        f"Uploading {arch} artifact via multipart ({size_bytes} bytes, {total_parts} parts, "
+        f"part_size={effective_part_size} bytes)",
+        flush=True,
+    )
+
+    parts = []
+    try:
+        with art_path.open("rb") as stream:
+            part_number = 0
+            while True:
+                chunk = stream.read(effective_part_size)
+                if not chunk:
+                    break
+                part_number += 1
+                part_path = (
+                    f"/api/v1/releases/{release_id}/artifacts/{arch}/multipart/"
+                    f"{encoded_upload_id}/parts/{part_number}?key={encoded_key}"
+                )
+                part_resp = None
+                for attempt in range(1, MULTIPART_PART_RETRIES + 1):
+                    try:
+                        part_resp = client.request_json(
+                            "PUT",
+                            part_path,
+                            body=chunk,
+                            headers={
+                                "Content-Type": "application/octet-stream",
+                                "Content-Length": str(len(chunk)),
+                            },
+                        )
+                        break
+                    except PublishError as err:
+                        retryable = err.status_code is None or err.status_code == 429 or err.status_code >= 500
+                        if not retryable or attempt >= MULTIPART_PART_RETRIES:
+                            raise
+                        if MULTIPART_RETRY_DELAY_SECONDS > 0:
+                            time.sleep(MULTIPART_RETRY_DELAY_SECONDS * attempt)
+                etag = str(part_resp.get("etag", "")).strip() if isinstance(part_resp, dict) else ""
+                if not etag:
+                    raise PublishError(
+                        f"Developer Center returned missing etag for {arch} multipart part {part_number}"
+                    )
+                parts.append({"part_number": part_number, "etag": etag})
+
+        if not parts:
+            raise PublishError(f"Cannot complete multipart upload for empty {arch} artifact")
+
+        return client.request_json(
+            "POST",
+            f"/api/v1/releases/{release_id}/artifacts/{arch}/multipart/{encoded_upload_id}/complete",
+            body=json.dumps(
+                {
+                    "staging_key": staging_key,
+                    "expected_sha256": local_sha,
+                    "parts": parts,
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+    except Exception:
+        try:
+            client.request_json(
+                "DELETE",
+                f"/api/v1/releases/{release_id}/artifacts/{arch}/multipart/{encoded_upload_id}?key={encoded_key}",
+            )
+        except PublishError as abort_err:
+            print(
+                f"Warning: failed to abort multipart upload {upload_id}: {client.safe(abort_err)}",
+                file=sys.stderr,
+            )
+        raise
 
 
 def lookup_existing_release(client, app_id, version, channel):
@@ -591,7 +820,9 @@ def main():
     changelog_file_in = value("changelog-file")
     changelog_i18n_json_in = raw_value("changelog-i18n-json").strip()
     default_changelog_locale_in = value("default-changelog-locale", "en")
+    changelog_fallback_in = value("changelog-fallback", "none")
     external_mirrors_in = raw_value("external-mirrors-json").strip()
+    oss_mirror_base_in = value("oss-mirror-base-url")
     submit = parse_bool("submit", True)
     icon_path_in = value("icon-path")
     sync_icon = parse_bool("sync-icon", True)
@@ -603,6 +834,27 @@ def main():
         raise PublishError("timeout must be an integer number of seconds") from None
     if not 1 <= timeout <= 1800:
         raise PublishError("timeout must be between 1 and 1800 seconds")
+
+    mp_threshold_raw = value("multipart-threshold-mb", str(DEFAULT_MULTIPART_THRESHOLD_MB))
+    try:
+        mp_threshold_mb = int(mp_threshold_raw)
+    except ValueError:
+        raise PublishError("multipart-threshold-mb must be an integer") from None
+    if not 0 <= mp_threshold_mb <= 10240:
+        raise PublishError("multipart-threshold-mb must be between 0 and 10240 MiB")
+
+    mp_part_raw = value("multipart-part-size-mb", str(DEFAULT_MULTIPART_PART_SIZE_MB))
+    try:
+        mp_part_mb = int(mp_part_raw)
+    except ValueError:
+        raise PublishError("multipart-part-size-mb must be an integer") from None
+    if not MIN_MULTIPART_PART_SIZE_MB <= mp_part_mb <= MAX_MULTIPART_PART_SIZE_MB:
+        raise PublishError(
+            f"multipart-part-size-mb must be between {MIN_MULTIPART_PART_SIZE_MB} and {MAX_MULTIPART_PART_SIZE_MB} MiB"
+        )
+
+    multipart_threshold_bytes = mp_threshold_mb * 1024 * 1024
+    multipart_part_size_bytes = mp_part_mb * 1024 * 1024
 
     if not APP_ID_RE.fullmatch(app_id):
         raise PublishError(f"Invalid app-id: {app_id!r}")
@@ -616,20 +868,10 @@ def main():
         changelog_file_in,
         changelog_i18n_json_in,
         default_changelog_locale_in,
+        changelog_fallback=changelog_fallback_in,
     )
-    external_mirrors = parse_external_mirrors(external_mirrors_in)
-    if not manifest_in:
-        raise PublishError("manifest-path is required")
-
-    manifest_path = Path(manifest_in)
-    if not manifest_path.is_file():
-        raise PublishError(f"manifest-path is not a regular file: {manifest_path}")
-    try:
-        manifest_obj = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except ValueError as err:
-        raise PublishError(f"manifest-path contains invalid JSON: {err}") from None
-    if not isinstance(manifest_obj, dict):
-        raise PublishError("manifest-path must contain a JSON object")
+    if external_mirrors_in and oss_mirror_base_in:
+        raise PublishError("Provide at most one of external-mirrors-json or oss-mirror-base-url")
 
     artifact_files = []
     if amd64_in:
@@ -644,6 +886,24 @@ def main():
         artifact_files.append(("arm64", p))
     if not artifact_files:
         raise PublishError("Provide at least one of amd64-raw or arm64-raw")
+
+    if oss_mirror_base_in:
+        external_mirrors = build_oss_external_mirrors(oss_mirror_base_in, artifact_files)
+    else:
+        external_mirrors = parse_external_mirrors(external_mirrors_in)
+
+    if manifest_in:
+        manifest_path = Path(manifest_in)
+        if not manifest_path.is_file():
+            raise PublishError(f"manifest-path is not a regular file: {manifest_path}")
+        try:
+            manifest_obj = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except ValueError as err:
+            raise PublishError(f"manifest-path contains invalid JSON: {err}") from None
+        if not isinstance(manifest_obj, dict):
+            raise PublishError("manifest-path must contain a JSON object")
+    else:
+        manifest_obj = extract_manifest_from_raw(artifact_files, app_id)
 
     pending_icon, icon_status, icon_reason = prepare_icon(
         icon_path_in, sync_icon, manifest_obj, app_id, artifact_files
@@ -732,21 +992,32 @@ def main():
             ) from None
         print(f"Reusing existing {status} release {release_id} for {app_id} v{version} ({channel})", flush=True)
 
-    # 2. Upload artifacts
+    # 2. Upload artifacts (single PUT or R2 multipart when exceeding threshold)
     uploaded = []
     for arch, art_path in artifact_files:
         local_sha = sha256_file(art_path)
         size_bytes = art_path.stat().st_size
-        with art_path.open("rb") as stream:
-            art_resp = client.request_json(
-                "PUT",
-                f"/api/v1/releases/{release_id}/artifacts/{arch}",
-                body=stream,
-                headers={
-                    "Content-Type": "application/octet-stream",
-                    "Content-Length": str(size_bytes),
-                },
+        if size_bytes > multipart_threshold_bytes:
+            art_resp = upload_artifact_multipart(
+                client,
+                release_id,
+                arch,
+                art_path,
+                local_sha,
+                size_bytes,
+                multipart_part_size_bytes,
             )
+        else:
+            with art_path.open("rb") as stream:
+                art_resp = client.request_json(
+                    "PUT",
+                    f"/api/v1/releases/{release_id}/artifacts/{arch}",
+                    body=stream,
+                    headers={
+                        "Content-Type": "application/octet-stream",
+                        "Content-Length": str(size_bytes),
+                    },
+                )
         art_info = art_resp.get("artifact") if isinstance(art_resp, dict) else None
         remote_sha = str(art_info.get("sha256", "")).lower() if isinstance(art_info, dict) else ""
         if remote_sha and remote_sha != local_sha:

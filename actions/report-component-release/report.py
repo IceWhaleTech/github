@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any
 
 PRERELEASE_RE = re.compile(r"-(alpha|beta|rc|dev|pre)\b|-(alpha|beta|rc)[0-9]", re.IGNORECASE)
+SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+VALID_DOWNLOAD_ARCHES = ("amd64", "arm64")
 MAX_NOTES_BYTES = 128 * 1024
 
 
@@ -73,6 +75,64 @@ def run_git(args: list[str], cwd: str | None = None) -> str:
     if proc.returncode != 0:
         return ""
     return proc.stdout.strip()
+
+
+def _validate_http_url(raw: Any, label: str) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        raise ReportError(f"{label} must be a non-empty http(s) URL string")
+    candidate = raw.strip()
+    if any(ch.isspace() for ch in candidate):
+        raise ReportError(f"{label} must not contain whitespace: {candidate!r}")
+    parsed = urllib.parse.urlsplit(candidate)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ReportError(f"{label} must be a valid http(s) URL: {candidate!r}")
+    return candidate
+
+
+def load_downloads_file(downloads_file: str, cwd: str | None = None) -> dict[str, dict[str, Any]]:
+    base = Path(cwd) if cwd else Path.cwd()
+    raw_path = Path(downloads_file)
+    path = raw_path if raw_path.is_absolute() else base / raw_path
+    if not path.is_file() or path.stat().st_size <= 0:
+        raise ReportError(f"downloads-file not found or empty: {downloads_file}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ReportError(f"downloads-file contains invalid JSON ({downloads_file}): {exc}") from None
+    if not isinstance(data, dict) or not data:
+        raise ReportError(f"downloads-file must be a non-empty JSON object keyed by amd64/arm64: {downloads_file}")
+
+    cleaned: dict[str, dict[str, Any]] = {}
+    for arch, entry in data.items():
+        if arch not in VALID_DOWNLOAD_ARCHES:
+            raise ReportError(
+                f"downloads-file contains unsupported architecture {arch!r} (expected amd64 or arm64)"
+            )
+        if not isinstance(entry, dict):
+            raise ReportError(f"downloads-file[{arch!r}] must be a JSON object")
+        url = _validate_http_url(entry.get("url"), f"downloads-file[{arch!r}].url")
+        raw_sha = entry.get("sha256")
+        if not isinstance(raw_sha, str) or not SHA256_RE.fullmatch(raw_sha.strip()):
+            raise ReportError(f"downloads-file[{arch!r}].sha256 must be a 64-character hex string")
+        raw_sig = entry.get("signature")
+        if not isinstance(raw_sig, str) or not raw_sig.strip():
+            raise ReportError(f"downloads-file[{arch!r}].signature must be a non-empty string")
+
+        cleaned_entry: dict[str, Any] = {
+            "url": url,
+            "sha256": raw_sha.strip().lower(),
+            "signature": raw_sig.strip(),
+        }
+        mirrors = entry.get("mirrors")
+        if mirrors is not None:
+            if not isinstance(mirrors, list):
+                raise ReportError(f"downloads-file[{arch!r}].mirrors must be a list of http(s) URLs")
+            cleaned_entry["mirrors"] = [
+                _validate_http_url(item, f"downloads-file[{arch!r}].mirrors[{idx}]")
+                for idx, item in enumerate(mirrors)
+            ]
+        cleaned[arch] = cleaned_entry
+    return cleaned
 
 
 def resolve_release_notes(notes_file: str, inline_notes: str, version: str, cwd: str | None = None) -> str:
@@ -209,6 +269,9 @@ def build_payload(env: dict[str, str] | None = None, cwd: str | None = None) -> 
     recipe_id = get("INPUT_RECIPE_ID")
     if recipe_id:
         payload["recipe_id"] = recipe_id
+    downloads_file = get("INPUT_DOWNLOADS_FILE")
+    if downloads_file:
+        payload["downloads"] = load_downloads_file(downloads_file, cwd=cwd)
 
     return platform_url, token, payload
 

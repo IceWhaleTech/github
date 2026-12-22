@@ -4,11 +4,13 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
 import threading
 import unittest
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
@@ -119,6 +121,62 @@ class DeveloperAPIHandler(BaseHTTPRequestHandler):
         if self.path == "/api/v1/releases/rel_test01/submit":
             return self.reply({"release": {"id": "rel_test01", "status": "pending_review"}}, 200)
 
+        mp_start = re.fullmatch(r"/api/v1/releases/rel_test01/artifacts/(amd64|arm64)/multipart/start", self.path)
+        if mp_start:
+            arch = mp_start.group(1)
+            body = json.loads(raw.decode("utf-8")) if raw else {}
+            upload_id = f"mpu_{arch}_1"
+            staging_key = f"staging/zimaos_demo/rel_test01/{arch}/u1.raw"
+            fx.setdefault("multiparts", {})[upload_id] = {
+                "arch": arch,
+                "staging_key": staging_key,
+                "expected_sha256": body.get("expected_sha256", ""),
+                "parts": {},
+            }
+            return self.reply(
+                {
+                    "upload_id": upload_id,
+                    "staging_key": staging_key,
+                    "part_size_bytes": fx.get("multipart_server_part_size", 16 * 1024 * 1024),
+                    "max_part_size_bytes": fx.get("multipart_server_max_part_size", 64 * 1024 * 1024),
+                },
+                201,
+            )
+
+        mp_complete = re.fullmatch(
+            r"/api/v1/releases/rel_test01/artifacts/(amd64|arm64)/multipart/([^/]+)/complete",
+            self.path,
+        )
+        if mp_complete:
+            arch = mp_complete.group(1)
+            upload_id = urllib.parse.unquote(mp_complete.group(2))
+            body = json.loads(raw.decode("utf-8")) if raw else {}
+            state = fx.get("multiparts", {}).get(upload_id)
+            if not state or state["staging_key"] != body.get("staging_key"):
+                return self.reply({"error": "invalid_staging_key", "message": "Invalid multipart state"}, 400)
+            req_parts = body.get("parts") or []
+            assembled = bytearray()
+            for item in sorted(req_parts, key=lambda p: p["part_number"]):
+                pnum = item["part_number"]
+                stored = state["parts"].get(pnum)
+                if not stored or stored["etag"] != item["etag"]:
+                    return self.reply({"error": "invalid_parts", "message": f"Part {pnum} mismatch"}, 400)
+                assembled.extend(stored["data"])
+            data = bytes(assembled)
+            fx["uploads"][arch] = data
+            sha = fx.get("override_sha") or hashlib.sha256(data).hexdigest()
+            return self.reply(
+                {
+                    "artifact": {
+                        "id": f"art_{arch}",
+                        "arch": arch,
+                        "sha256": sha,
+                        "size_bytes": len(data),
+                    }
+                },
+                200,
+            )
+
         self.reply({"error": "not_found"}, 404)
 
     def do_PUT(self):
@@ -128,6 +186,26 @@ class DeveloperAPIHandler(BaseHTTPRequestHandler):
             return
         length = int(self.headers.get("Content-Length", "0"))
         data = self.rfile.read(length)
+        split = urllib.parse.urlsplit(self.path)
+        mp_part = re.fullmatch(
+            r"/api/v1/releases/rel_test01/artifacts/(amd64|arm64)/multipart/([^/]+)/parts/([0-9]+)",
+            split.path,
+        )
+        if mp_part:
+            upload_id = urllib.parse.unquote(mp_part.group(2))
+            part_num = int(mp_part.group(3))
+            query_key = urllib.parse.parse_qs(split.query).get("key", [""])[0]
+            state = fx.get("multiparts", {}).get(upload_id)
+            if not state or state["staging_key"] != query_key:
+                return self.reply({"error": "invalid_staging_key", "message": "Invalid key"}, 400)
+            part_errors = fx.get("multipart_part_errors", {})
+            if part_num in part_errors and part_errors[part_num]:
+                code, err_payload = part_errors[part_num].pop(0)
+                return self.reply(err_payload, code)
+            etag = hashlib.md5(data).hexdigest()
+            state["parts"][part_num] = {"data": data, "etag": etag}
+            return self.reply({"part_number": part_num, "etag": etag, "size_bytes": len(data)}, 200)
+
         arch = self.path.rsplit("/", 1)[-1]
         fx["uploads"][arch] = data
         sha = fx.get("override_sha") or hashlib.sha256(data).hexdigest()
@@ -141,6 +219,24 @@ class DeveloperAPIHandler(BaseHTTPRequestHandler):
                 }
             }
         )
+
+    def do_DELETE(self):
+        fx = self.server.fixture
+        fx["requests"].append((self.command, self.path))
+        if not self._check_auth():
+            return
+        split = urllib.parse.urlsplit(self.path)
+        mp_abort = re.fullmatch(
+            r"/api/v1/releases/rel_test01/artifacts/(amd64|arm64)/multipart/([^/]+)",
+            split.path,
+        )
+        if mp_abort:
+            upload_id = urllib.parse.unquote(mp_abort.group(2))
+            query_key = urllib.parse.parse_qs(split.query).get("key", [""])[0]
+            fx.setdefault("aborted_multiparts", []).append((upload_id, query_key))
+            fx.get("multiparts", {}).pop(upload_id, None)
+            return self.reply({"aborted": True}, 200)
+        self.reply({"error": "not_found"}, 404)
 
 
 class PublishDeveloperReleaseTests(unittest.TestCase):
@@ -1123,6 +1219,186 @@ class PublishDeveloperReleaseTests(unittest.TestCase):
             self.run_publish(
                 self.base_env(INPUT_ARM64_RAW="", INPUT_CHANGELOG="", INPUT_CHANGELOG_FILE=str(dup_base))
             )
+        self.assertEqual(self.fixture["requests"], [])
+
+    def test_multipart_upload_flow_and_part_retry(self):
+        # 18-byte fixture split into 4 parts (5+5+5+3) via server max_part_size_bytes=5
+        self.fixture["multipart_server_max_part_size"] = 5
+        self.fixture["multipart_part_errors"] = {
+            2: [(503, {"error": "temporary_unavailable", "message": "retry part 2"})],
+        }
+        with patch.object(module, "MULTIPART_RETRY_DELAY_SECONDS", 0):
+            stdout = self.run_publish(
+                self.base_env(
+                    INPUT_ARM64_RAW="",
+                    INPUT_MULTIPART_THRESHOLD_MB="0",
+                    INPUT_MULTIPART_PART_SIZE_MB="16",
+                )
+            )
+        self.assertEqual(self.fixture["uploads"]["amd64"], b"hsqs-amd64-fixture")
+        self.assertIn("Uploading amd64 artifact via multipart (18 bytes, 4 parts, part_size=5 bytes)", stdout)
+        methods_and_paths = self.fixture["requests"]
+        self.assertEqual(methods_and_paths[0], ("POST", "/api/v1/apps/zimaos_demo/releases"))
+        self.assertEqual(methods_and_paths[1], ("POST", "/api/v1/releases/rel_test01/artifacts/amd64/multipart/start"))
+        part_puts = [p for m, p in methods_and_paths if m == "PUT" and "/parts/" in p]
+        self.assertEqual(len(part_puts), 5)  # 4 parts + 1 retry for part 2
+        self.assertIn(
+            ("POST", "/api/v1/releases/rel_test01/artifacts/amd64/multipart/mpu_amd64_1/complete"),
+            methods_and_paths,
+        )
+        self.assertEqual(methods_and_paths[-1], ("POST", "/api/v1/releases/rel_test01/submit"))
+        self.assertEqual(self.fixture.get("aborted_multiparts", []), [])
+
+    def test_multipart_upload_aborts_on_unrecoverable_error(self):
+        self.fixture["multipart_server_max_part_size"] = 5
+        self.fixture["multipart_part_errors"] = {
+            2: [(400, {"error": "invalid_part", "message": "bad chunk"})],
+        }
+        with self.assertRaisesRegex(module.PublishError, "HTTP 400.*bad chunk"):
+            self.run_publish(
+                self.base_env(
+                    INPUT_ARM64_RAW="",
+                    INPUT_MULTIPART_THRESHOLD_MB="0",
+                )
+            )
+        self.assertEqual(
+            self.fixture.get("aborted_multiparts"),
+            [("mpu_amd64_1", "staging/zimaos_demo/rel_test01/amd64/u1.raw")],
+        )
+        self.assertFalse(any("/complete" in p for _, p in self.fixture["requests"]))
+        self.assertNotIn(("POST", "/api/v1/releases/rel_test01/validate"), self.fixture["requests"])
+
+    def test_manifest_auto_extracted_from_raw_when_manifest_path_omitted(self):
+        manifest_payload = {
+            "schema_version": 1,
+            "name": "zimaos_demo",
+            "version": "1.2.3",
+            "entries": {"main": {"icon": "content:/icon.svg"}},
+        }
+        raw_path = self._build_squashfs(
+            {
+                "usr/share/casaos/modules/zimaos_demo.json": json.dumps(manifest_payload).encode("utf-8"),
+                "usr/share/casaos/www/modules/zimaos_demo/icon.svg": self.SVG_SAMPLE,
+            },
+            "auto_manifest.raw",
+        )
+        stdout = self.run_publish(
+            self.base_env(
+                INPUT_MANIFEST_PATH="",
+                INPUT_AMD64_RAW=str(raw_path),
+                INPUT_ARM64_RAW="",
+            )
+        )
+        self.assertIn("Auto-extracted manifest from amd64:usr/share/casaos/modules/zimaos_demo.json", stdout)
+        self.assertEqual(self.fixture["create_body"]["payload"]["manifest"], manifest_payload)
+        self.assertEqual(len(self.fixture["icon_uploads"]), 1)
+        self.assertEqual(self.fixture["icon_uploads"][0]["body"], self.SVG_SAMPLE)
+
+        # Missing manifest inside .raw fails fast before API requests
+        self.fixture["requests"].clear()
+        empty_raw = self._build_squashfs({"usr/share/casaos/www/modules/zimaos_demo/other.txt": b"hi"}, "nomanifest.raw")
+        with self.assertRaisesRegex(module.PublishError, "could not be extracted"):
+            self.run_publish(
+                self.base_env(
+                    INPUT_MANIFEST_PATH="",
+                    INPUT_AMD64_RAW=str(empty_raw),
+                    INPUT_ARM64_RAW="",
+                )
+            )
+        self.assertEqual(self.fixture["requests"], [])
+
+    def test_oss_mirror_base_url_and_mutual_exclusion(self):
+        self.run_publish(
+            self.base_env(
+                INPUT_OSS_MIRROR_BASE_URL="https://casaos.oss-cn-shanghai.aliyuncs.com/IceWhaleTech/Demo/releases/download/v1.2.3/",
+            )
+        )
+        self.assertEqual(
+            self.fixture["create_body"]["external_mirrors"],
+            {
+                "amd64": [
+                    "https://casaos.oss-cn-shanghai.aliyuncs.com/IceWhaleTech/Demo/releases/download/v1.2.3/"
+                    "zimaos_demo-1.2.3-amd64.raw"
+                ],
+                "arm64": [
+                    "https://casaos.oss-cn-shanghai.aliyuncs.com/IceWhaleTech/Demo/releases/download/v1.2.3/"
+                    "zimaos_demo-1.2.3-arm64.raw"
+                ],
+            },
+        )
+
+        # Mutual exclusion & invalid URL fail fast
+        self.fixture["requests"].clear()
+        with self.assertRaisesRegex(module.PublishError, "at most one of external-mirrors-json or oss-mirror-base-url"):
+            self.run_publish(
+                self.base_env(
+                    INPUT_EXTERNAL_MIRRORS_JSON='{"amd64":["https://example.com/a.raw"]}',
+                    INPUT_OSS_MIRROR_BASE_URL="https://oss.example.com/base",
+                )
+            )
+        for bad_url in ("ftp://oss.example.com/base", "https://user:pass@oss.example.com/base", "https://oss.example.com/base?q=1"):
+            with self.subTest(bad_url=bad_url):
+                with self.assertRaisesRegex(module.PublishError, "oss-mirror-base-url"):
+                    self.run_publish(self.base_env(INPUT_OSS_MIRROR_BASE_URL=bad_url))
+        self.assertEqual(self.fixture["requests"], [])
+
+    def test_changelog_fallback_git_and_validation(self):
+        git_repo = self.root / "git_notes_repo"
+        git_repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=git_repo, check=True)
+        subprocess.run(["git", "config", "user.email", "ci@example.com"], cwd=git_repo, check=True)
+        subprocess.run(["git", "config", "user.name", "CI"], cwd=git_repo, check=True)
+        (git_repo / "a.txt").write_text("v1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=git_repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "feat: initial release"], cwd=git_repo, check=True)
+        subprocess.run(["git", "tag", "v1.0.0"], cwd=git_repo, check=True)
+        (git_repo / "b.txt").write_text("v2\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=git_repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "fix: add multipart upload"], cwd=git_repo, check=True)
+
+        orig_cwd = os.getcwd()
+        try:
+            os.chdir(git_repo)
+            # Missing changelog-file falls back to git commits since v1.0.0
+            self.run_publish(
+                self.base_env(
+                    INPUT_ARM64_RAW="",
+                    INPUT_CHANGELOG="",
+                    INPUT_CHANGELOG_FILE=str(self.root / "does-not-exist.md"),
+                    INPUT_CHANGELOG_FALLBACK="git",
+                )
+            )
+            self.assertIn("fix: add multipart upload", self.fixture["create_body"]["changelog"])
+            self.assertNotIn("feat: initial release", self.fixture["create_body"]["changelog"])
+
+            # Existing changelog-file still takes precedence over git fallback
+            notes = self.root / "explicit.md"
+            notes.write_text("Curated notes", encoding="utf-8")
+            self.run_publish(
+                self.base_env(
+                    INPUT_ARM64_RAW="",
+                    INPUT_CHANGELOG="",
+                    INPUT_CHANGELOG_FILE=str(notes),
+                    INPUT_CHANGELOG_FALLBACK="git",
+                )
+            )
+            self.assertEqual(self.fixture["create_body"]["changelog"], "Curated notes")
+        finally:
+            os.chdir(orig_cwd)
+
+        # Invalid changelog-fallback & multipart params fail fast before API requests
+        self.fixture["requests"].clear()
+        with self.assertRaisesRegex(module.PublishError, "Invalid changelog-fallback"):
+            self.run_publish(self.base_env(INPUT_CHANGELOG_FALLBACK="auto"))
+        for bad_env in (
+            {"INPUT_MULTIPART_THRESHOLD_MB": "-1"},
+            {"INPUT_MULTIPART_THRESHOLD_MB": "abc"},
+            {"INPUT_MULTIPART_PART_SIZE_MB": "4"},
+            {"INPUT_MULTIPART_PART_SIZE_MB": "65"},
+        ):
+            with self.subTest(bad_env=bad_env):
+                with self.assertRaises(module.PublishError):
+                    self.run_publish(self.base_env(**bad_env))
         self.assertEqual(self.fixture["requests"], [])
 
 
