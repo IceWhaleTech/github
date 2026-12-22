@@ -14,7 +14,7 @@ inputs:
     description: Release SemVer version (leading v is stripped automatically)
     required: true
   channel:
-    description: Target distribution channel (dev, beta, or stable)
+    description: Target distribution channel (dev, beta, stable, or auto)
     default: dev
   manifest-path:
     description: Path to Manifest v1 JSON file (usr/share/casaos/modules/<name>.json)
@@ -31,12 +31,24 @@ inputs:
   changelog:
     description: Optional release changelog summary
     default: ''
+  changelog-file:
+    description: Optional path to a UTF-8 changelog file (alternative to inline changelog)
+    default: ''
+  external-mirrors-json:
+    description: Optional JSON object mapping architecture names to lists of http(s) mirror URLs
+    default: ''
   submit:
     description: Submit the validated release for administrator review and Ed25519 notarization (true or false)
     default: 'true'
   timeout:
     description: Per-request HTTP timeout in seconds
     default: '120'
+  icon-path:
+    description: Optional path to an application icon file (PNG, WebP, JPEG, or SVG); overrides automatic .raw extraction
+    default: ''
+  sync-icon:
+    description: Sync the application icon to Developer Center from icon-path or extracted from .raw manifest entries (true or false)
+    default: 'true'
 outputs:
   release-id:
     description: Created Developer Center release ID
@@ -47,6 +59,12 @@ outputs:
   admission-passed:
     description: Whether automated 5-layer admission validation passed (true or false)
     value: ${{ steps.publish.outputs.admission-passed }}
+  icon-url:
+    description: Remote icon URL after icon sync (empty when icon sync is skipped)
+    value: ${{ steps.publish.outputs.icon-url }}
+  idempotent-skip:
+    description: Whether an existing pending_review or published release was skipped without re-uploading (true or false)
+    value: ${{ steps.publish.outputs.idempotent-skip }}
 runs:
   using: composite
   steps:
@@ -63,6 +81,10 @@ runs:
         INPUT_ARM64_RAW: ${{ inputs.arm64-raw }}
         INPUT_MIN_OS_VERSION: ${{ inputs.min-os-version }}
         INPUT_CHANGELOG: ${{ inputs.changelog }}
+        INPUT_CHANGELOG_FILE: ${{ inputs.changelog-file }}
+        INPUT_EXTERNAL_MIRRORS_JSON: ${{ inputs.external-mirrors-json }}
         INPUT_SUBMIT: ${{ inputs.submit }}
         INPUT_TIMEOUT: ${{ inputs.timeout }}
+        INPUT_ICON_PATH: ${{ inputs.icon-path }}
+        INPUT_SYNC_ICON: ${{ inputs.sync-icon }}
       run: python3 "$GITHUB_ACTION_PATH/publish.py"
