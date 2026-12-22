@@ -36,6 +36,15 @@ class DeveloperAPIHandler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def do_GET(self):
+        fx = self.server.fixture
+        fx["requests"].append((self.command, self.path))
+        if not self._check_auth():
+            return
+        if self.path == "/api/v1/apps/zimaos_demo":
+            return self.reply({"app": {"id": "zimaos_demo"}, "releases": fx.get("existing_releases", [])})
+        self.reply({"error": "not_found"}, 404)
+
     def do_POST(self):
         fx = self.server.fixture
         fx["requests"].append((self.command, self.path))
@@ -52,6 +61,9 @@ class DeveloperAPIHandler(BaseHTTPRequestHandler):
 
         if self.path == "/api/v1/apps/zimaos_demo/releases":
             fx["create_body"] = json.loads(raw.decode("utf-8"))
+            create_err = fx.get("create_error")
+            if create_err:
+                return self.reply(create_err[1], create_err[0])
             return self.reply({"release": {"id": "rel_test01", "status": "draft"}}, 201)
 
         if self.path == "/api/v1/apps/zimaos_demo/icon":
@@ -219,6 +231,162 @@ class PublishDeveloperReleaseTests(unittest.TestCase):
     def test_submit_false_leaves_draft_without_calling_submit(self):
         self.run_publish(self.base_env(INPUT_ARM64_RAW="", INPUT_SUBMIT="false"))
         self.assertNotIn(("POST", "/api/v1/releases/rel_test01/submit"), self.fixture["requests"])
+
+    def test_channel_auto_derivation(self):
+        cases = [
+            ("v1.2.3-alpha.1", "dev"),
+            ("1.2.3-dev.20261222", "dev"),
+            ("1.2.3-beta.1", "beta"),
+            ("1.2.3-rc.2", "beta"),
+            ("v1.2.3", "beta"),
+            ("1.2.3+dev.build1", "beta"),
+        ]
+        for ver, expected_channel in cases:
+            with self.subTest(version=ver):
+                self.fixture["create_body"] = None
+                self.run_publish(
+                    self.base_env(INPUT_ARM64_RAW="", INPUT_VERSION=ver, INPUT_CHANNEL="auto")
+                )
+                self.assertEqual(self.fixture["create_body"]["channel"], expected_channel)
+                self.assertEqual(self.parse_outputs()["idempotent-skip"], "false")
+
+    def test_changelog_file_and_external_mirrors_json(self):
+        notes = self.root / "RELEASE_NOTES.md"
+        notes.write_text("  - Fix icon sync\n- Support arm64  \n", encoding="utf-8")
+        mirrors = json.dumps(
+            {
+                "amd64": ["https://github.com/IceWhaleTech/app/releases/download/v1.2.3/app-amd64.raw"],
+                "arm64": ["http://mirror.local/app-arm64.raw"],
+            }
+        )
+        self.run_publish(
+            self.base_env(
+                INPUT_ARM64_RAW="",
+                INPUT_CHANGELOG="",
+                INPUT_CHANGELOG_FILE=str(notes),
+                INPUT_EXTERNAL_MIRRORS_JSON=mirrors,
+            )
+        )
+        self.assertEqual(self.fixture["create_body"]["changelog"], "- Fix icon sync\n- Support arm64")
+        self.assertEqual(
+            self.fixture["create_body"]["external_mirrors"],
+            {
+                "amd64": ["https://github.com/IceWhaleTech/app/releases/download/v1.2.3/app-amd64.raw"],
+                "arm64": ["http://mirror.local/app-arm64.raw"],
+            },
+        )
+
+        # Mutual exclusion & invalid inputs fail before API requests
+        self.fixture["requests"].clear()
+        with self.assertRaisesRegex(module.PublishError, "not both"):
+            self.run_publish(
+                self.base_env(INPUT_CHANGELOG="inline", INPUT_CHANGELOG_FILE=str(notes))
+            )
+        with self.assertRaisesRegex(module.PublishError, "not a regular file"):
+            self.run_publish(
+                self.base_env(INPUT_CHANGELOG="", INPUT_CHANGELOG_FILE=str(self.root / "missing.md"))
+            )
+        for bad_mirrors in ("not-json", "[]", '{"amd64":[]}', '{"amd64":["ftp://bad.invalid/a"]}'):
+            with self.subTest(bad_mirrors=bad_mirrors):
+                with self.assertRaises(module.PublishError):
+                    self.run_publish(self.base_env(INPUT_EXTERNAL_MIRRORS_JSON=bad_mirrors))
+        self.assertEqual(self.fixture["requests"], [])
+
+    def test_409_release_exists_idempotent_recovery(self):
+        png_path = self.root / "logo.png"
+        png_path.write_bytes(self.PNG_SAMPLE)
+        self.fixture["create_error"] = (409, {"error": "release_exists", "message": "already exists"})
+        self.fixture["icon_url"] = "https://cdn.example/idempotent.png"
+
+        # 1. Existing pending_review/published skips artifact upload & submit, still syncs icon
+        self.fixture["existing_releases"] = [
+            {
+                "id": "rel_test01",
+                "version": "1.2.3",
+                "channel": "beta",
+                "status": "published",
+                "latest_admission_report": {"passed": True, "checks": []},
+            }
+        ]
+        self.run_publish(self.base_env(INPUT_ARM64_RAW="", INPUT_ICON_PATH=str(png_path)))
+        self.assertEqual(
+            self.fixture["requests"],
+            [
+                ("POST", "/api/v1/apps/zimaos_demo/releases"),
+                ("GET", "/api/v1/apps/zimaos_demo"),
+                ("POST", "/api/v1/apps/zimaos_demo/icon"),
+            ],
+        )
+        outputs = self.parse_outputs()
+        self.assertEqual(outputs["release-id"], "rel_test01")
+        self.assertEqual(outputs["status"], "published")
+        self.assertEqual(outputs["admission-passed"], "true")
+        self.assertEqual(outputs["icon-url"], "https://cdn.example/idempotent.png")
+        self.assertEqual(outputs["idempotent-skip"], "true")
+        self.assertIn("Idempotent skip: `true`", self.summary_file.read_text(encoding="utf-8"))
+
+        # 2. Existing draft/rejected resumes upload -> validate -> icon -> submit
+        self.fixture["requests"].clear()
+        self.fixture["icon_uploads"].clear()
+        self.outputs_file.unlink(missing_ok=True)
+        self.fixture["existing_releases"] = [
+            {"id": "rel_test01", "version": "1.2.3", "channel": "beta", "status": "rejected"}
+        ]
+        self.run_publish(self.base_env(INPUT_ARM64_RAW="", INPUT_ICON_PATH=str(png_path)))
+        self.assertEqual(
+            self.fixture["requests"],
+            [
+                ("POST", "/api/v1/apps/zimaos_demo/releases"),
+                ("GET", "/api/v1/apps/zimaos_demo"),
+                ("PUT", "/api/v1/releases/rel_test01/artifacts/amd64"),
+                ("POST", "/api/v1/releases/rel_test01/validate"),
+                ("POST", "/api/v1/apps/zimaos_demo/icon"),
+                ("POST", "/api/v1/releases/rel_test01/submit"),
+            ],
+        )
+        outputs = self.parse_outputs()
+        self.assertEqual(outputs["status"], "pending_review")
+        self.assertEqual(outputs["idempotent-skip"], "false")
+
+        # 3. Existing yanked release rejects clearly
+        self.fixture["existing_releases"] = [
+            {"id": "rel_test01", "version": "1.2.3", "channel": "beta", "status": "yanked"}
+        ]
+        with self.assertRaisesRegex(module.PublishError, "non-editable status 'yanked'"):
+            self.run_publish(self.base_env(INPUT_ARM64_RAW=""))
+
+    def test_content_full_modules_prefix_and_traversal_rejection(self):
+        raw_path = self._build_squashfs(
+            {"usr/share/casaos/www/modules/zimaos_insights/icon.svg": self.SVG_SAMPLE},
+            "full_prefix.raw",
+        )
+        self.manifest.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "entries": {"main": {"icon": "content:/usr/share/casaos/www/modules/zimaos_insights/icon.svg"}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.run_publish(self.base_env(INPUT_AMD64_RAW=str(raw_path), INPUT_ARM64_RAW=""))
+        self.assertEqual(len(self.fixture["icon_uploads"]), 1)
+        self.assertEqual(self.fixture["icon_uploads"][0]["body"], self.SVG_SAMPLE)
+
+        # Traversal under full prefix still rejected
+        self.fixture["requests"].clear()
+        self.manifest.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "entries": {"main": {"icon": "content:/usr/share/casaos/www/modules/../../etc/passwd"}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        with self.assertRaises(module.PublishError):
+            self.run_publish(self.base_env(INPUT_AMD64_RAW=str(raw_path), INPUT_ARM64_RAW=""))
+        self.assertEqual(self.fixture["requests"], [])
         outputs = self.parse_outputs()
         self.assertEqual(outputs["status"], "draft")
         self.assertEqual(outputs["admission-passed"], "true")
@@ -228,6 +396,162 @@ class PublishDeveloperReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(module.PublishError, "path_blacklist"):
             self.run_publish(self.base_env(INPUT_ARM64_RAW=""))
         self.assertNotIn(("POST", "/api/v1/releases/rel_test01/submit"), self.fixture["requests"])
+
+    def test_channel_auto_derivation(self):
+        cases = [
+            ("v1.2.3-alpha.1", "dev"),
+            ("1.2.3-dev.20261222", "dev"),
+            ("1.2.3-beta.1", "beta"),
+            ("1.2.3-rc.2", "beta"),
+            ("v1.2.3", "beta"),
+            ("1.2.3+dev.build1", "beta"),
+        ]
+        for ver, expected_channel in cases:
+            with self.subTest(version=ver):
+                self.fixture["create_body"] = None
+                self.run_publish(
+                    self.base_env(INPUT_ARM64_RAW="", INPUT_VERSION=ver, INPUT_CHANNEL="auto")
+                )
+                self.assertEqual(self.fixture["create_body"]["channel"], expected_channel)
+                self.assertEqual(self.parse_outputs()["idempotent-skip"], "false")
+
+    def test_changelog_file_and_external_mirrors_json(self):
+        notes = self.root / "RELEASE_NOTES.md"
+        notes.write_text("  - Fix icon sync\n- Support arm64  \n", encoding="utf-8")
+        mirrors = json.dumps(
+            {
+                "amd64": ["https://github.com/IceWhaleTech/app/releases/download/v1.2.3/app-amd64.raw"],
+                "arm64": ["http://mirror.local/app-arm64.raw"],
+            }
+        )
+        self.run_publish(
+            self.base_env(
+                INPUT_ARM64_RAW="",
+                INPUT_CHANGELOG="",
+                INPUT_CHANGELOG_FILE=str(notes),
+                INPUT_EXTERNAL_MIRRORS_JSON=mirrors,
+            )
+        )
+        self.assertEqual(self.fixture["create_body"]["changelog"], "- Fix icon sync\n- Support arm64")
+        self.assertEqual(
+            self.fixture["create_body"]["external_mirrors"],
+            {
+                "amd64": ["https://github.com/IceWhaleTech/app/releases/download/v1.2.3/app-amd64.raw"],
+                "arm64": ["http://mirror.local/app-arm64.raw"],
+            },
+        )
+
+        # Mutual exclusion & invalid inputs fail before API requests
+        self.fixture["requests"].clear()
+        with self.assertRaisesRegex(module.PublishError, "not both"):
+            self.run_publish(
+                self.base_env(INPUT_CHANGELOG="inline", INPUT_CHANGELOG_FILE=str(notes))
+            )
+        with self.assertRaisesRegex(module.PublishError, "not a regular file"):
+            self.run_publish(
+                self.base_env(INPUT_CHANGELOG="", INPUT_CHANGELOG_FILE=str(self.root / "missing.md"))
+            )
+        for bad_mirrors in ("not-json", "[]", '{"amd64":[]}', '{"amd64":["ftp://bad.invalid/a"]}'):
+            with self.subTest(bad_mirrors=bad_mirrors):
+                with self.assertRaises(module.PublishError):
+                    self.run_publish(self.base_env(INPUT_EXTERNAL_MIRRORS_JSON=bad_mirrors))
+        self.assertEqual(self.fixture["requests"], [])
+
+    def test_409_release_exists_idempotent_recovery(self):
+        png_path = self.root / "logo.png"
+        png_path.write_bytes(self.PNG_SAMPLE)
+        self.fixture["create_error"] = (409, {"error": "release_exists", "message": "already exists"})
+        self.fixture["icon_url"] = "https://cdn.example/idempotent.png"
+
+        # 1. Existing pending_review/published skips artifact upload & submit, still syncs icon
+        self.fixture["existing_releases"] = [
+            {
+                "id": "rel_test01",
+                "version": "1.2.3",
+                "channel": "beta",
+                "status": "published",
+                "latest_admission_report": {"passed": True, "checks": []},
+            }
+        ]
+        self.run_publish(self.base_env(INPUT_ARM64_RAW="", INPUT_ICON_PATH=str(png_path)))
+        self.assertEqual(
+            self.fixture["requests"],
+            [
+                ("POST", "/api/v1/apps/zimaos_demo/releases"),
+                ("GET", "/api/v1/apps/zimaos_demo"),
+                ("POST", "/api/v1/apps/zimaos_demo/icon"),
+            ],
+        )
+        outputs = self.parse_outputs()
+        self.assertEqual(outputs["release-id"], "rel_test01")
+        self.assertEqual(outputs["status"], "published")
+        self.assertEqual(outputs["admission-passed"], "true")
+        self.assertEqual(outputs["icon-url"], "https://cdn.example/idempotent.png")
+        self.assertEqual(outputs["idempotent-skip"], "true")
+        self.assertIn("Idempotent skip: `true`", self.summary_file.read_text(encoding="utf-8"))
+
+        # 2. Existing draft/rejected resumes upload -> validate -> icon -> submit
+        self.fixture["requests"].clear()
+        self.fixture["icon_uploads"].clear()
+        self.outputs_file.unlink(missing_ok=True)
+        self.fixture["existing_releases"] = [
+            {"id": "rel_test01", "version": "1.2.3", "channel": "beta", "status": "rejected"}
+        ]
+        self.run_publish(self.base_env(INPUT_ARM64_RAW="", INPUT_ICON_PATH=str(png_path)))
+        self.assertEqual(
+            self.fixture["requests"],
+            [
+                ("POST", "/api/v1/apps/zimaos_demo/releases"),
+                ("GET", "/api/v1/apps/zimaos_demo"),
+                ("PUT", "/api/v1/releases/rel_test01/artifacts/amd64"),
+                ("POST", "/api/v1/releases/rel_test01/validate"),
+                ("POST", "/api/v1/apps/zimaos_demo/icon"),
+                ("POST", "/api/v1/releases/rel_test01/submit"),
+            ],
+        )
+        outputs = self.parse_outputs()
+        self.assertEqual(outputs["status"], "pending_review")
+        self.assertEqual(outputs["idempotent-skip"], "false")
+
+        # 3. Existing yanked release rejects clearly
+        self.fixture["existing_releases"] = [
+            {"id": "rel_test01", "version": "1.2.3", "channel": "beta", "status": "yanked"}
+        ]
+        with self.assertRaisesRegex(module.PublishError, "non-editable status 'yanked'"):
+            self.run_publish(self.base_env(INPUT_ARM64_RAW=""))
+
+    def test_content_full_modules_prefix_and_traversal_rejection(self):
+        raw_path = self._build_squashfs(
+            {"usr/share/casaos/www/modules/zimaos_insights/icon.svg": self.SVG_SAMPLE},
+            "full_prefix.raw",
+        )
+        self.manifest.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "entries": {"main": {"icon": "content:/usr/share/casaos/www/modules/zimaos_insights/icon.svg"}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.run_publish(self.base_env(INPUT_AMD64_RAW=str(raw_path), INPUT_ARM64_RAW=""))
+        self.assertEqual(len(self.fixture["icon_uploads"]), 1)
+        self.assertEqual(self.fixture["icon_uploads"][0]["body"], self.SVG_SAMPLE)
+
+        # Traversal under full prefix still rejected
+        self.fixture["requests"].clear()
+        self.manifest.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "entries": {"main": {"icon": "content:/usr/share/casaos/www/modules/../../etc/passwd"}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        with self.assertRaises(module.PublishError):
+            self.run_publish(self.base_env(INPUT_AMD64_RAW=str(raw_path), INPUT_ARM64_RAW=""))
+        self.assertEqual(self.fixture["requests"], [])
         outputs = self.parse_outputs()
         self.assertEqual(outputs["release-id"], "rel_test01")
         self.assertEqual(outputs["admission-passed"], "false")
@@ -467,6 +791,162 @@ class PublishDeveloperReleaseTests(unittest.TestCase):
         self.assertNotIn("zdev_test_secret_token", str(ctx.exception))
         self.assertIn("[redacted]", str(ctx.exception))
         self.assertNotIn(("POST", "/api/v1/releases/rel_test01/submit"), self.fixture["requests"])
+
+    def test_channel_auto_derivation(self):
+        cases = [
+            ("v1.2.3-alpha.1", "dev"),
+            ("1.2.3-dev.20261222", "dev"),
+            ("1.2.3-beta.1", "beta"),
+            ("1.2.3-rc.2", "beta"),
+            ("v1.2.3", "beta"),
+            ("1.2.3+dev.build1", "beta"),
+        ]
+        for ver, expected_channel in cases:
+            with self.subTest(version=ver):
+                self.fixture["create_body"] = None
+                self.run_publish(
+                    self.base_env(INPUT_ARM64_RAW="", INPUT_VERSION=ver, INPUT_CHANNEL="auto")
+                )
+                self.assertEqual(self.fixture["create_body"]["channel"], expected_channel)
+                self.assertEqual(self.parse_outputs()["idempotent-skip"], "false")
+
+    def test_changelog_file_and_external_mirrors_json(self):
+        notes = self.root / "RELEASE_NOTES.md"
+        notes.write_text("  - Fix icon sync\n- Support arm64  \n", encoding="utf-8")
+        mirrors = json.dumps(
+            {
+                "amd64": ["https://github.com/IceWhaleTech/app/releases/download/v1.2.3/app-amd64.raw"],
+                "arm64": ["http://mirror.local/app-arm64.raw"],
+            }
+        )
+        self.run_publish(
+            self.base_env(
+                INPUT_ARM64_RAW="",
+                INPUT_CHANGELOG="",
+                INPUT_CHANGELOG_FILE=str(notes),
+                INPUT_EXTERNAL_MIRRORS_JSON=mirrors,
+            )
+        )
+        self.assertEqual(self.fixture["create_body"]["changelog"], "- Fix icon sync\n- Support arm64")
+        self.assertEqual(
+            self.fixture["create_body"]["external_mirrors"],
+            {
+                "amd64": ["https://github.com/IceWhaleTech/app/releases/download/v1.2.3/app-amd64.raw"],
+                "arm64": ["http://mirror.local/app-arm64.raw"],
+            },
+        )
+
+        # Mutual exclusion & invalid inputs fail before API requests
+        self.fixture["requests"].clear()
+        with self.assertRaisesRegex(module.PublishError, "not both"):
+            self.run_publish(
+                self.base_env(INPUT_CHANGELOG="inline", INPUT_CHANGELOG_FILE=str(notes))
+            )
+        with self.assertRaisesRegex(module.PublishError, "not a regular file"):
+            self.run_publish(
+                self.base_env(INPUT_CHANGELOG="", INPUT_CHANGELOG_FILE=str(self.root / "missing.md"))
+            )
+        for bad_mirrors in ("not-json", "[]", '{"amd64":[]}', '{"amd64":["ftp://bad.invalid/a"]}'):
+            with self.subTest(bad_mirrors=bad_mirrors):
+                with self.assertRaises(module.PublishError):
+                    self.run_publish(self.base_env(INPUT_EXTERNAL_MIRRORS_JSON=bad_mirrors))
+        self.assertEqual(self.fixture["requests"], [])
+
+    def test_409_release_exists_idempotent_recovery(self):
+        png_path = self.root / "logo.png"
+        png_path.write_bytes(self.PNG_SAMPLE)
+        self.fixture["create_error"] = (409, {"error": "release_exists", "message": "already exists"})
+        self.fixture["icon_url"] = "https://cdn.example/idempotent.png"
+
+        # 1. Existing pending_review/published skips artifact upload & submit, still syncs icon
+        self.fixture["existing_releases"] = [
+            {
+                "id": "rel_test01",
+                "version": "1.2.3",
+                "channel": "beta",
+                "status": "published",
+                "latest_admission_report": {"passed": True, "checks": []},
+            }
+        ]
+        self.run_publish(self.base_env(INPUT_ARM64_RAW="", INPUT_ICON_PATH=str(png_path)))
+        self.assertEqual(
+            self.fixture["requests"],
+            [
+                ("POST", "/api/v1/apps/zimaos_demo/releases"),
+                ("GET", "/api/v1/apps/zimaos_demo"),
+                ("POST", "/api/v1/apps/zimaos_demo/icon"),
+            ],
+        )
+        outputs = self.parse_outputs()
+        self.assertEqual(outputs["release-id"], "rel_test01")
+        self.assertEqual(outputs["status"], "published")
+        self.assertEqual(outputs["admission-passed"], "true")
+        self.assertEqual(outputs["icon-url"], "https://cdn.example/idempotent.png")
+        self.assertEqual(outputs["idempotent-skip"], "true")
+        self.assertIn("Idempotent skip: `true`", self.summary_file.read_text(encoding="utf-8"))
+
+        # 2. Existing draft/rejected resumes upload -> validate -> icon -> submit
+        self.fixture["requests"].clear()
+        self.fixture["icon_uploads"].clear()
+        self.outputs_file.unlink(missing_ok=True)
+        self.fixture["existing_releases"] = [
+            {"id": "rel_test01", "version": "1.2.3", "channel": "beta", "status": "rejected"}
+        ]
+        self.run_publish(self.base_env(INPUT_ARM64_RAW="", INPUT_ICON_PATH=str(png_path)))
+        self.assertEqual(
+            self.fixture["requests"],
+            [
+                ("POST", "/api/v1/apps/zimaos_demo/releases"),
+                ("GET", "/api/v1/apps/zimaos_demo"),
+                ("PUT", "/api/v1/releases/rel_test01/artifacts/amd64"),
+                ("POST", "/api/v1/releases/rel_test01/validate"),
+                ("POST", "/api/v1/apps/zimaos_demo/icon"),
+                ("POST", "/api/v1/releases/rel_test01/submit"),
+            ],
+        )
+        outputs = self.parse_outputs()
+        self.assertEqual(outputs["status"], "pending_review")
+        self.assertEqual(outputs["idempotent-skip"], "false")
+
+        # 3. Existing yanked release rejects clearly
+        self.fixture["existing_releases"] = [
+            {"id": "rel_test01", "version": "1.2.3", "channel": "beta", "status": "yanked"}
+        ]
+        with self.assertRaisesRegex(module.PublishError, "non-editable status 'yanked'"):
+            self.run_publish(self.base_env(INPUT_ARM64_RAW=""))
+
+    def test_content_full_modules_prefix_and_traversal_rejection(self):
+        raw_path = self._build_squashfs(
+            {"usr/share/casaos/www/modules/zimaos_insights/icon.svg": self.SVG_SAMPLE},
+            "full_prefix.raw",
+        )
+        self.manifest.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "entries": {"main": {"icon": "content:/usr/share/casaos/www/modules/zimaos_insights/icon.svg"}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.run_publish(self.base_env(INPUT_AMD64_RAW=str(raw_path), INPUT_ARM64_RAW=""))
+        self.assertEqual(len(self.fixture["icon_uploads"]), 1)
+        self.assertEqual(self.fixture["icon_uploads"][0]["body"], self.SVG_SAMPLE)
+
+        # Traversal under full prefix still rejected
+        self.fixture["requests"].clear()
+        self.manifest.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "entries": {"main": {"icon": "content:/usr/share/casaos/www/modules/../../etc/passwd"}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        with self.assertRaises(module.PublishError):
+            self.run_publish(self.base_env(INPUT_AMD64_RAW=str(raw_path), INPUT_ARM64_RAW=""))
+        self.assertEqual(self.fixture["requests"], [])
 
 
 if __name__ == "__main__":

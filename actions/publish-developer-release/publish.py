@@ -15,14 +15,18 @@ import urllib.request
 
 APP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$")
 RELEASE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
-VALID_CHANNELS = ("dev", "beta", "stable")
+VALID_CHANNELS = ("dev", "beta", "stable", "auto")
 MAX_ICON_BYTES = 2 * 1024 * 1024
 UNSQUASHFS_TIMEOUT = 30
 SVG_PREFIXES = ("<svg", "<?xml", "<!doctype svg", "<!--")
+MODULES_PREFIX = "usr/share/casaos/www/modules/"
 
 
 class PublishError(Exception):
-    pass
+    def __init__(self, message, status_code=None, error_code=""):
+        super().__init__(message)
+        self.status_code = status_code
+        self.error_code = error_code
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -68,11 +72,12 @@ class Client:
                 return json.loads(raw.decode("utf-8"))
         except urllib.error.HTTPError as err:
             detail = "Request rejected"
+            code = ""
             try:
                 err_body = json.loads(err.read(1 << 20).decode("utf-8", errors="replace"))
                 if isinstance(err_body, dict):
-                    code = err_body.get("error") or err_body.get("code") or ""
-                    msg = err_body.get("message") or ""
+                    code = str(err_body.get("error") or err_body.get("code") or "")
+                    msg = str(err_body.get("message") or "")
                     if code and msg:
                         detail = f"{code}: {msg}"
                     elif msg or code:
@@ -80,7 +85,11 @@ class Client:
             except (ValueError, AttributeError):
                 pass
             err.close()
-            raise PublishError(f"HTTP {err.code} on {method} {path}: {self.safe(detail)}") from None
+            raise PublishError(
+                f"HTTP {err.code} on {method} {path}: {self.safe(detail)}",
+                status_code=err.code,
+                error_code=code,
+            ) from None
         except (urllib.error.URLError, TimeoutError, OSError) as err:
             raise PublishError(f"Request failed on {method} {path}: " + self.safe(err)) from None
         except (ValueError, TypeError):
@@ -152,6 +161,7 @@ def write_summary(
     icon_status="skipped",
     icon_url="",
     icon_reason="",
+    idempotent_skip=False,
 ):
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if not summary_path:
@@ -167,8 +177,9 @@ def write_summary(
             f"### ZimaOS Developer Center Release\n\n"
             f"- App: `{app_id}` `v{version}` (`{channel}`)\n"
             f"- Release ID: `{release_id}`\n"
-            f"- Status: `{status}` | Admission passed: `{str(passed).lower()}`\n"
-            f"- Icon sync: {icon_line}\n"
+            f"- Status: `{status}` | Admission passed: `{str(passed).lower()}`"
+            + (" | Idempotent skip: `true`" if idempotent_skip else "")
+            + f"\n- Icon sync: {icon_line}\n"
         )
         if uploaded:
             stream.write("- Artifacts:\n")
@@ -176,6 +187,76 @@ def write_summary(
                 stream.write(f"  - `{arch}`: `{digest}` ({size} bytes)\n")
         if checks:
             stream.write("\n" + format_checks_table(checks) + "\n")
+
+
+def resolve_channel(channel, version):
+    if channel != "auto":
+        return channel
+    without_build = version.split("+", 1)[0]
+    prerelease = without_build.split("-", 1)[1].lower() if "-" in without_build else without_build.lower()
+    if "alpha" in prerelease or "dev" in prerelease:
+        return "dev"
+    return "beta"
+
+
+def resolve_changelog(changelog_inline, changelog_file_in):
+    if changelog_inline and changelog_file_in:
+        raise PublishError("Provide either changelog or changelog-file, not both")
+    if not changelog_file_in:
+        return changelog_inline
+    path = Path(changelog_file_in)
+    if not path.is_file():
+        raise PublishError(f"changelog-file is not a regular file: {path}")
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except UnicodeDecodeError as err:
+        raise PublishError(f"changelog-file must be valid UTF-8: {err}") from None
+
+
+def parse_external_mirrors(raw_json):
+    if not raw_json:
+        return None
+    try:
+        parsed = json.loads(raw_json)
+    except ValueError as err:
+        raise PublishError(f"external-mirrors-json contains invalid JSON: {err}") from None
+    if not isinstance(parsed, dict):
+        raise PublishError("external-mirrors-json must be a JSON object mapping arch to URL lists")
+    cleaned = {}
+    for arch, urls in parsed.items():
+        if not isinstance(arch, str) or not arch.strip() or any(ch.isspace() for ch in arch.strip()):
+            raise PublishError(f"Invalid architecture key in external-mirrors-json: {arch!r}")
+        if not isinstance(urls, list) or not urls:
+            raise PublishError(f"external-mirrors-json[{arch!r}] must be a non-empty list of URLs")
+        cleaned_urls = []
+        for item in urls:
+            if not isinstance(item, str) or not item.strip():
+                raise PublishError(f"Invalid mirror URL in external-mirrors-json[{arch!r}]")
+            candidate = item.strip()
+            if any(ch.isspace() for ch in candidate):
+                raise PublishError(f"Mirror URL must not contain whitespace: {candidate!r}")
+            split = urllib.parse.urlsplit(candidate)
+            if split.scheme not in ("http", "https") or not split.netloc:
+                raise PublishError(f"Mirror URL must be http(s)://: {candidate!r}")
+            cleaned_urls.append(candidate)
+        cleaned[arch.strip()] = cleaned_urls
+    return cleaned or None
+
+
+def lookup_existing_release(client, app_id, version, channel):
+    detail = client.request_json("GET", f"/api/v1/apps/{urllib.parse.quote(app_id, safe='')}")
+    releases = detail.get("releases") if isinstance(detail, dict) else None
+    if not isinstance(releases, list):
+        raise PublishError("Developer Center returned invalid app release list during 409 recovery")
+    for rel in releases:
+        if not isinstance(rel, dict):
+            continue
+        if str(rel.get("version", "")) == version and str(rel.get("channel", "")).lower() == channel:
+            return rel
+    raise PublishError(
+        f"Release {app_id} v{version} ({channel}) already exists (409), "
+        "but no matching release was returned by Developer Center"
+    )
 
 
 def detect_icon_mime(data, filename_hint=""):
@@ -244,7 +325,11 @@ def resolve_squashfs_icon_path(icon_decl, app_id):
         return None
     if decl.startswith("content:/"):
         rel = _normalize_squashfs_rel(decl[len("content:/"):])
-        return f"usr/share/casaos/www/modules/{app_id}/{rel}"
+        if rel == MODULES_PREFIX.rstrip("/"):
+            raise PublishError(f"Invalid modules icon path in manifest: {decl!r}")
+        if rel.startswith(MODULES_PREFIX):
+            return rel
+        return f"{MODULES_PREFIX}{app_id}/{rel}"
     if decl.startswith("/modules/"):
         after = decl[len("/modules/"):]
         if "/" not in after:
@@ -253,7 +338,7 @@ def resolve_squashfs_icon_path(icon_decl, app_id):
         if not APP_ID_RE.fullmatch(pkg):
             raise PublishError(f"Invalid package ID in manifest icon path: {pkg!r}")
         rel = _normalize_squashfs_rel(raw_rel)
-        return f"usr/share/casaos/www/modules/{pkg}/{rel}"
+        return f"{MODULES_PREFIX}{pkg}/{rel}"
     if ".." in decl.split("/") or "\\" in decl or "\x00" in decl:
         raise PublishError(f"Unsafe icon path in manifest: {decl!r}")
     print(f"Warning: unsupported manifest icon declaration {decl!r}; skipping automatic icon extraction", flush=True)
@@ -349,7 +434,9 @@ def main():
     amd64_in = value("amd64-raw")
     arm64_in = value("arm64-raw")
     min_os_version = value("min-os-version")
-    changelog = raw_value("changelog").strip()
+    changelog_inline = raw_value("changelog").strip()
+    changelog_file_in = value("changelog-file")
+    external_mirrors_in = raw_value("external-mirrors-json").strip()
     submit = parse_bool("submit", True)
     icon_path_in = value("icon-path")
     sync_icon = parse_bool("sync-icon", True)
@@ -367,7 +454,10 @@ def main():
     if not version or any(ch.isspace() for ch in version):
         raise PublishError("version is required and must not contain whitespace")
     if channel not in VALID_CHANNELS:
-        raise PublishError(f"Invalid channel {channel!r} (expected dev, beta, or stable)")
+        raise PublishError(f"Invalid channel {channel!r} (expected dev, beta, stable, or auto)")
+    channel = resolve_channel(channel, version)
+    changelog = resolve_changelog(changelog_inline, changelog_file_in)
+    external_mirrors = parse_external_mirrors(external_mirrors_in)
     if not manifest_in:
         raise PublishError("manifest-path is required")
 
@@ -401,7 +491,7 @@ def main():
 
     client = Client(developers_url, publish_token, timeout=timeout)
 
-    # 1. Create draft release
+    # 1. Create draft release (with 409 release_exists idempotent lookup)
     create_body = {
         "version": version,
         "channel": channel,
@@ -411,19 +501,69 @@ def main():
         create_body["min_os_version"] = min_os_version
     if changelog:
         create_body["changelog"] = changelog
+    if external_mirrors is not None:
+        create_body["external_mirrors"] = external_mirrors
 
-    created = client.request_json(
-        "POST",
-        f"/api/v1/apps/{urllib.parse.quote(app_id, safe='')}/releases",
-        body=json.dumps(create_body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-    )
-    release = created.get("release") if isinstance(created, dict) else None
-    release_id = release.get("id", "") if isinstance(release, dict) else ""
-    status = str(release.get("status", "draft")) if isinstance(release, dict) else "draft"
-    if not isinstance(release_id, str) or not RELEASE_ID_RE.fullmatch(release_id):
-        raise PublishError("Developer Center returned an invalid release ID")
-    print(f"Created release {release_id} for {app_id} v{version} ({channel})", flush=True)
+    try:
+        created = client.request_json(
+            "POST",
+            f"/api/v1/apps/{urllib.parse.quote(app_id, safe='')}/releases",
+            body=json.dumps(create_body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        release = created.get("release") if isinstance(created, dict) else None
+        release_id = release.get("id", "") if isinstance(release, dict) else ""
+        status = str(release.get("status", "draft")) if isinstance(release, dict) else "draft"
+        if not isinstance(release_id, str) or not RELEASE_ID_RE.fullmatch(release_id):
+            raise PublishError("Developer Center returned an invalid release ID")
+        print(f"Created release {release_id} for {app_id} v{version} ({channel})", flush=True)
+    except PublishError as err:
+        if err.status_code != 409 or err.error_code not in ("", "release_exists"):
+            raise
+        existing = lookup_existing_release(client, app_id, version, channel)
+        release_id = existing.get("id", "")
+        status = str(existing.get("status", ""))
+        if not isinstance(release_id, str) or not RELEASE_ID_RE.fullmatch(release_id):
+            raise PublishError("Developer Center returned an invalid existing release ID") from None
+        if status in ("published", "pending_review"):
+            icon_url = ""
+            if pending_icon is not None:
+                icon_status, icon_url = sync_app_icon(client, app_id, pending_icon)
+            print(
+                f"Release {release_id} for {app_id} v{version} ({channel}) already has status={status}; "
+                "skipping release upload and submit",
+                flush=True,
+            )
+            emit(
+                {
+                    "release-id": release_id,
+                    "status": status,
+                    "admission-passed": "true",
+                    "icon-url": icon_url,
+                    "idempotent-skip": "true",
+                }
+            )
+            write_summary(
+                app_id,
+                version,
+                channel,
+                release_id,
+                status,
+                True,
+                existing.get("latest_admission_report") or {},
+                [],
+                icon_status=icon_status,
+                icon_url=icon_url,
+                icon_reason=icon_reason,
+                idempotent_skip=True,
+            )
+            return
+        if status not in ("draft", "rejected"):
+            raise PublishError(
+                f"Existing release {release_id} for {app_id} v{version} ({channel}) "
+                f"has non-editable status {status!r}"
+            ) from None
+        print(f"Reusing existing {status} release {release_id} for {app_id} v{version} ({channel})", flush=True)
 
     # 2. Upload artifacts
     uploaded = []
@@ -468,6 +608,7 @@ def main():
                 "status": status,
                 "admission-passed": "false",
                 "icon-url": "",
+                "idempotent-skip": "false",
             }
         )
         write_summary(
@@ -512,6 +653,7 @@ def main():
             "status": status,
             "admission-passed": "true",
             "icon-url": icon_url,
+            "idempotent-skip": "false",
         }
     )
     write_summary(
