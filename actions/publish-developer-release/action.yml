@@ -37,6 +37,12 @@ inputs:
   timeout:
     description: Per-request HTTP timeout in seconds
     default: '120'
+  icon-path:
+    description: Optional path to an application icon file (PNG, WebP, JPEG, or SVG); overrides automatic .raw extraction
+    default: ''
+  sync-icon:
+    description: Sync the application icon to Developer Center from icon-path or extracted from .raw manifest entries (true or false)
+    default: 'true'
 outputs:
   release-id:
     description: Created Developer Center release ID
@@ -47,6 +53,9 @@ outputs:
   admission-passed:
     description: Whether automated 5-layer admission validation passed (true or false)
     value: ${{ steps.publish.outputs.admission-passed }}
+  icon-url:
+    description: Remote icon URL after icon sync (empty when icon sync is skipped)
+    value: ${{ steps.publish.outputs.icon-url }}
 runs:
   using: composite
   steps:
@@ -65,4 +74,6 @@ runs:
         INPUT_CHANGELOG: ${{ inputs.changelog }}
         INPUT_SUBMIT: ${{ inputs.submit }}
         INPUT_TIMEOUT: ${{ inputs.timeout }}
+        INPUT_ICON_PATH: ${{ inputs.icon-path }}
+        INPUT_SYNC_ICON: ${{ inputs.sync-icon }}
       run: python3 "$GITHUB_ACTION_PATH/publish.py"

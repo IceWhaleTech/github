@@ -4,7 +4,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
+import shutil
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -13,6 +16,9 @@ import urllib.request
 APP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$")
 RELEASE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 VALID_CHANNELS = ("dev", "beta", "stable")
+MAX_ICON_BYTES = 2 * 1024 * 1024
+UNSQUASHFS_TIMEOUT = 30
+SVG_PREFIXES = ("<svg", "<?xml", "<!doctype svg", "<!--")
 
 
 class PublishError(Exception):
@@ -134,17 +140,35 @@ def format_checks_table(checks):
     return "\n".join(lines)
 
 
-def write_summary(app_id, version, channel, release_id, status, passed, report, uploaded):
+def write_summary(
+    app_id,
+    version,
+    channel,
+    release_id,
+    status,
+    passed,
+    report,
+    uploaded,
+    icon_status="skipped",
+    icon_url="",
+    icon_reason="",
+):
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if not summary_path:
         return
     checks = report.get("checks", []) if isinstance(report, dict) else []
+    icon_line = f"`{icon_status}`"
+    if icon_url:
+        icon_line += f" ({icon_url})"
+    elif icon_reason:
+        icon_line += f" ({icon_reason})"
     with open(summary_path, "a", encoding="utf-8") as stream:
         stream.write(
             f"### ZimaOS Developer Center Release\n\n"
             f"- App: `{app_id}` `v{version}` (`{channel}`)\n"
             f"- Release ID: `{release_id}`\n"
             f"- Status: `{status}` | Admission passed: `{str(passed).lower()}`\n"
+            f"- Icon sync: {icon_line}\n"
         )
         if uploaded:
             stream.write("- Artifacts:\n")
@@ -152,6 +176,167 @@ def write_summary(app_id, version, channel, release_id, status, passed, report, 
                 stream.write(f"  - `{arch}`: `{digest}` ({size} bytes)\n")
         if checks:
             stream.write("\n" + format_checks_table(checks) + "\n")
+
+
+def detect_icon_mime(data, filename_hint=""):
+    if not data:
+        raise PublishError("Icon file is empty")
+    if len(data) > MAX_ICON_BYTES:
+        raise PublishError(f"Icon file exceeds {MAX_ICON_BYTES} bytes limit ({len(data)} bytes)")
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    try:
+        text = data.decode("utf-8").lstrip("\ufeff \t\r\n").lower()
+    except UnicodeDecodeError:
+        text = ""
+    if text and "<svg" in text and "</svg>" in text and text.startswith(SVG_PREFIXES):
+        return "image/svg+xml"
+    ext = Path(filename_hint).suffix.lower() if filename_hint else ""
+    raise PublishError(
+        f"Unsupported or invalid icon format ({ext or 'unknown'}); expected PNG, WebP, JPEG, or SVG"
+    )
+
+
+def extract_manifest_icon_decl(manifest_obj):
+    entries = manifest_obj.get("entries")
+    if isinstance(entries, dict):
+        main_entry = entries.get("main")
+        if isinstance(main_entry, dict):
+            icon = main_entry.get("icon")
+            if isinstance(icon, str) and icon.strip():
+                return icon.strip()
+        for key in sorted(k for k in entries.keys() if isinstance(k, str)):
+            entry = entries[key]
+            if isinstance(entry, dict):
+                icon = entry.get("icon")
+                if isinstance(icon, str) and icon.strip():
+                    return icon.strip()
+    ui = manifest_obj.get("ui")
+    if isinstance(ui, dict):
+        icon = ui.get("icon")
+        if isinstance(icon, str) and icon.strip():
+            return icon.strip()
+    return ""
+
+
+def _normalize_squashfs_rel(raw_rel):
+    if not raw_rel or "\x00" in raw_rel or "\\" in raw_rel or raw_rel.startswith("/"):
+        raise PublishError(f"Invalid relative icon path in manifest: {raw_rel!r}")
+    if ".." in raw_rel.split("/"):
+        raise PublishError(f"Path traversal is not allowed in manifest icon path: {raw_rel!r}")
+    norm = posixpath.normpath(raw_rel)
+    if norm in ("", ".", "..") or norm.startswith("../") or norm.startswith("/") or ".." in norm.split("/"):
+        raise PublishError(f"Path traversal is not allowed in manifest icon path: {raw_rel!r}")
+    return norm
+
+
+def resolve_squashfs_icon_path(icon_decl, app_id):
+    decl = icon_decl.strip()
+    if not decl:
+        return None
+    lower = decl.lower()
+    if lower.startswith("http://") or lower.startswith("https://"):
+        print(f"Skipping automatic icon extraction for external icon URL: {decl}", flush=True)
+        return None
+    if decl.startswith("content:/"):
+        rel = _normalize_squashfs_rel(decl[len("content:/"):])
+        return f"usr/share/casaos/www/modules/{app_id}/{rel}"
+    if decl.startswith("/modules/"):
+        after = decl[len("/modules/"):]
+        if "/" not in after:
+            raise PublishError(f"Invalid /modules icon path in manifest: {decl!r}")
+        pkg, raw_rel = after.split("/", 1)
+        if not APP_ID_RE.fullmatch(pkg):
+            raise PublishError(f"Invalid package ID in manifest icon path: {pkg!r}")
+        rel = _normalize_squashfs_rel(raw_rel)
+        return f"usr/share/casaos/www/modules/{pkg}/{rel}"
+    if ".." in decl.split("/") or "\\" in decl or "\x00" in decl:
+        raise PublishError(f"Unsafe icon path in manifest: {decl!r}")
+    print(f"Warning: unsupported manifest icon declaration {decl!r}; skipping automatic icon extraction", flush=True)
+    return None
+
+
+def extract_icon_from_raw(artifact_files, squashfs_path):
+    unsquashfs = shutil.which("unsquashfs")
+    if not unsquashfs:
+        print("Warning: unsquashfs is not installed; skipping automatic icon extraction", flush=True)
+        return None
+    for arch, raw_path in artifact_files:
+        try:
+            proc = subprocess.run(
+                [unsquashfs, "-cat", str(raw_path), squashfs_path],
+                capture_output=True,
+                timeout=UNSQUASHFS_TIMEOUT,
+            )
+        except (subprocess.TimeoutExpired, OSError) as err:
+            print(
+                f"Warning: failed running unsquashfs on {arch} artifact for {squashfs_path!r}: {err}",
+                flush=True,
+            )
+            continue
+        if proc.returncode == 0 and proc.stdout:
+            icon_mime = detect_icon_mime(proc.stdout, squashfs_path)
+            return proc.stdout, icon_mime, f"{arch}:{squashfs_path}"
+    print(f"Warning: icon {squashfs_path!r} was not found in .raw artifacts; skipping icon sync", flush=True)
+    return None
+
+
+def prepare_icon(icon_path_in, sync_icon, manifest_obj, app_id, artifact_files):
+    if not sync_icon:
+        print("Icon sync disabled (sync-icon=false); skipping.", flush=True)
+        return None, "skipped", "disabled"
+    if icon_path_in:
+        p = Path(icon_path_in)
+        if not p.is_file():
+            raise PublishError(f"icon-path is not a regular file: {p}")
+        size = p.stat().st_size
+        if size == 0:
+            raise PublishError(f"icon-path is empty: {p}")
+        if size > MAX_ICON_BYTES:
+            raise PublishError(f"icon-path exceeds {MAX_ICON_BYTES} bytes limit ({size} bytes): {p}")
+        data = p.read_bytes()
+        mime = detect_icon_mime(data, p.name)
+        return (data, mime, str(p)), "pending", ""
+    decl = extract_manifest_icon_decl(manifest_obj)
+    if not decl:
+        print("Warning: no local icon declared in manifest; skipping automatic icon sync", flush=True)
+        return None, "skipped", "no manifest icon"
+    squashfs_path = resolve_squashfs_icon_path(decl, app_id)
+    if not squashfs_path:
+        return None, "skipped", "external or non-local icon"
+    extracted = extract_icon_from_raw(artifact_files, squashfs_path)
+    if not extracted:
+        return None, "skipped", "not extracted from .raw"
+    return extracted, "pending", ""
+
+
+def sync_app_icon(client, app_id, pending_icon):
+    icon_bytes, icon_mime, source = pending_icon
+    resp = client.request_json(
+        "POST",
+        f"/api/v1/apps/{urllib.parse.quote(app_id, safe='')}/icon",
+        body=icon_bytes,
+        headers={
+            "Content-Type": icon_mime,
+            "Content-Length": str(len(icon_bytes)),
+        },
+    )
+    if not isinstance(resp, dict):
+        raise PublishError("Developer Center returned invalid JSON on icon upload")
+    raw_icon_url = str(resp.get("icon_url", "")).strip()
+    icon_url = client.safe(raw_icon_url) if raw_icon_url else ""
+    unchanged = bool(resp.get("unchanged"))
+    icon_status = "unchanged" if unchanged else "synced"
+    print(
+        f"Icon {icon_status} from {source} ({icon_mime}, {len(icon_bytes)} bytes)"
+        + (f": {icon_url}" if icon_url else ""),
+        flush=True,
+    )
+    return icon_status, icon_url
 
 
 def main():
@@ -166,6 +351,8 @@ def main():
     min_os_version = value("min-os-version")
     changelog = raw_value("changelog").strip()
     submit = parse_bool("submit", True)
+    icon_path_in = value("icon-path")
+    sync_icon = parse_bool("sync-icon", True)
 
     timeout_raw = value("timeout", "120")
     try:
@@ -207,6 +394,10 @@ def main():
         artifact_files.append(("arm64", p))
     if not artifact_files:
         raise PublishError("Provide at least one of amd64-raw or arm64-raw")
+
+    pending_icon, icon_status, icon_reason = prepare_icon(
+        icon_path_in, sync_icon, manifest_obj, app_id, artifact_files
+    )
 
     client = Client(developers_url, publish_token, timeout=timeout)
 
@@ -271,8 +462,27 @@ def main():
     print(table, flush=True)
 
     if not passed:
-        emit({"release-id": release_id, "status": status, "admission-passed": "false"})
-        write_summary(app_id, version, channel, release_id, status, False, report, uploaded)
+        emit(
+            {
+                "release-id": release_id,
+                "status": status,
+                "admission-passed": "false",
+                "icon-url": "",
+            }
+        )
+        write_summary(
+            app_id,
+            version,
+            channel,
+            release_id,
+            status,
+            False,
+            report,
+            uploaded,
+            icon_status="skipped",
+            icon_url="",
+            icon_reason="admission failed",
+        )
         failed_checks = [
             f"[{c.get('layer', '-')}] {c.get('code') or c.get('name') or '-'}: {c.get('message', '')}"
             for c in checks
@@ -280,6 +490,11 @@ def main():
         ]
         detail = "; ".join(failed_checks) or str(report.get("summary") or "admission checks failed")
         raise PublishError(f"Admission validation failed for {release_id}: {client.safe(detail)}")
+
+    # 3b. Sync app icon after admission validation passes and before final submit
+    icon_url = ""
+    if pending_icon is not None:
+        icon_status, icon_url = sync_app_icon(client, app_id, pending_icon)
 
     # 4. Submit for admin review & Ed25519 notarization (when submit=true)
     if submit:
@@ -291,8 +506,27 @@ def main():
             status = "pending_review"
         print(f"Submitted release {release_id} for review (status={status})", flush=True)
 
-    emit({"release-id": release_id, "status": status, "admission-passed": "true"})
-    write_summary(app_id, version, channel, release_id, status, True, report, uploaded)
+    emit(
+        {
+            "release-id": release_id,
+            "status": status,
+            "admission-passed": "true",
+            "icon-url": icon_url,
+        }
+    )
+    write_summary(
+        app_id,
+        version,
+        channel,
+        release_id,
+        status,
+        True,
+        report,
+        uploaded,
+        icon_status=icon_status,
+        icon_url=icon_url,
+        icon_reason=icon_reason,
+    )
 
 
 if __name__ == "__main__":
