@@ -278,7 +278,7 @@ class PublishDeveloperReleaseTests(unittest.TestCase):
 
         # Mutual exclusion & invalid inputs fail before API requests
         self.fixture["requests"].clear()
-        with self.assertRaisesRegex(module.PublishError, "not both"):
+        with self.assertRaisesRegex(module.PublishError, "at most one"):
             self.run_publish(
                 self.base_env(INPUT_CHANGELOG="inline", INPUT_CHANGELOG_FILE=str(notes))
             )
@@ -443,7 +443,7 @@ class PublishDeveloperReleaseTests(unittest.TestCase):
 
         # Mutual exclusion & invalid inputs fail before API requests
         self.fixture["requests"].clear()
-        with self.assertRaisesRegex(module.PublishError, "not both"):
+        with self.assertRaisesRegex(module.PublishError, "at most one"):
             self.run_publish(
                 self.base_env(INPUT_CHANGELOG="inline", INPUT_CHANGELOG_FILE=str(notes))
             )
@@ -838,7 +838,7 @@ class PublishDeveloperReleaseTests(unittest.TestCase):
 
         # Mutual exclusion & invalid inputs fail before API requests
         self.fixture["requests"].clear()
-        with self.assertRaisesRegex(module.PublishError, "not both"):
+        with self.assertRaisesRegex(module.PublishError, "at most one"):
             self.run_publish(
                 self.base_env(INPUT_CHANGELOG="inline", INPUT_CHANGELOG_FILE=str(notes))
             )
@@ -946,6 +946,183 @@ class PublishDeveloperReleaseTests(unittest.TestCase):
         )
         with self.assertRaises(module.PublishError):
             self.run_publish(self.base_env(INPUT_AMD64_RAW=str(raw_path), INPUT_ARM64_RAW=""))
+        self.assertEqual(self.fixture["requests"], [])
+
+
+    def test_single_markdown_changelog_backward_compatible(self):
+        notes = self.root / "v1.0.0.md"
+        notes.write_text("Single English release note", encoding="utf-8")
+        stdout = self.run_publish(
+            self.base_env(INPUT_ARM64_RAW="", INPUT_CHANGELOG="", INPUT_CHANGELOG_FILE=str(notes))
+        )
+        self.assertEqual(self.fixture["create_body"]["changelog"], "Single English release note")
+        self.assertNotIn("changelog_zh", self.fixture["create_body"])
+        self.assertNotIn("changelog_i18n", self.fixture["create_body"])
+        self.assertIn("Changelog locales: en", stdout)
+
+    def test_markdown_sibling_discovery_and_non_locale_ignore(self):
+        rel_dir = self.root / "releases"
+        rel_dir.mkdir()
+        base = rel_dir / "v1.0.0.md"
+        base.write_text("English highlights", encoding="utf-8")
+        (rel_dir / "v1.0.0.zh-CN.md").write_text("中文更新日志", encoding="utf-8")
+        (rel_dir / "v1.0.0.ja_jp.md").write_text("日本語リリースノート", encoding="utf-8")
+        (rel_dir / "v1.0.0.notes.md").write_text("Ignored scratch notes", encoding="utf-8")
+        (rel_dir / "v1.0.0.draft.md").write_text("Ignored draft", encoding="utf-8")
+        (rel_dir / "v1.0.0.de-DE.md").mkdir()  # subdirectory must be ignored
+
+        stdout = self.run_publish(
+            self.base_env(INPUT_ARM64_RAW="", INPUT_CHANGELOG="", INPUT_CHANGELOG_FILE=str(base))
+        )
+        body = self.fixture["create_body"]
+        self.assertEqual(
+            body["changelog_i18n"],
+            {
+                "en": "English highlights",
+                "ja-JP": "日本語リリースノート",
+                "zh-CN": "中文更新日志",
+            },
+        )
+        self.assertEqual(body["changelog"], "English highlights")
+        self.assertEqual(body["changelog_zh"], "中文更新日志")
+        self.assertIn("Changelog locales: en, ja-JP, zh-CN", stdout)
+        summary = self.summary_file.read_text(encoding="utf-8")
+        self.assertIn("`en`, `ja-JP`, `zh-CN`", summary)
+
+    def test_default_changelog_locale_zh_cn_and_inline_i18n(self):
+        rel_dir = self.root / "zh_first"
+        rel_dir.mkdir()
+        base = rel_dir / "v1.0.0.md"
+        base.write_text("中文主日志", encoding="utf-8")
+        (rel_dir / "v1.0.0.en.md").write_text("English translation", encoding="utf-8")
+
+        self.run_publish(
+            self.base_env(
+                INPUT_ARM64_RAW="",
+                INPUT_CHANGELOG="",
+                INPUT_CHANGELOG_FILE=str(base),
+                INPUT_DEFAULT_CHANGELOG_LOCALE="zh-CN",
+            )
+        )
+        body = self.fixture["create_body"]
+        self.assertEqual(
+            body["changelog_i18n"],
+            {"en": "English translation", "zh-CN": "中文主日志"},
+        )
+        self.assertEqual(body["changelog"], "English translation")
+        self.assertEqual(body["changelog_zh"], "中文主日志")
+
+        # Inline changelog with non-en default locale also emits changelog_i18n
+        self.run_publish(
+            self.base_env(
+                INPUT_ARM64_RAW="",
+                INPUT_CHANGELOG="仅中文内联说明",
+                INPUT_DEFAULT_CHANGELOG_LOCALE="zh_cn",
+            )
+        )
+        body = self.fixture["create_body"]
+        self.assertEqual(body["changelog_i18n"], {"zh-CN": "仅中文内联说明"})
+        self.assertEqual(body["changelog"], "仅中文内联说明")
+        self.assertEqual(body["changelog_zh"], "仅中文内联说明")
+
+    def test_json_changelog_file_and_inline_json_input(self):
+        json_file = self.root / "changelog.json"
+        json_file.write_text(
+            json.dumps(
+                {
+                    "de-DE": "Deutsche Hinweise",
+                    "en": "English notes",
+                    "zh_hant_tw": "繁體中文說明",
+                    "ja_jp": "日本語メモ",
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.run_publish(
+            self.base_env(INPUT_ARM64_RAW="", INPUT_CHANGELOG="", INPUT_CHANGELOG_FILE=str(json_file))
+        )
+        body = self.fixture["create_body"]
+        self.assertEqual(
+            body["changelog_i18n"],
+            {
+                "de-DE": "Deutsche Hinweise",
+                "en": "English notes",
+                "ja-JP": "日本語メモ",
+                "zh-Hant-TW": "繁體中文說明",
+            },
+        )
+        self.assertEqual(body["changelog"], "English notes")
+        self.assertNotIn("changelog_zh", body)
+
+        # Direct changelog-i18n-json input
+        self.run_publish(
+            self.base_env(
+                INPUT_ARM64_RAW="",
+                INPUT_CHANGELOG="",
+                INPUT_CHANGELOG_I18N_JSON=json.dumps({"en": "EN", "zh_cn": "中文", "es-419": "Notas"}),
+            )
+        )
+        body = self.fixture["create_body"]
+        self.assertEqual(
+            body["changelog_i18n"],
+            {"en": "EN", "es-419": "Notas", "zh-CN": "中文"},
+        )
+        self.assertEqual(body["changelog"], "EN")
+        self.assertEqual(body["changelog_zh"], "中文")
+
+    def test_i18n_changelog_validation_and_conflicts_fail_fast(self):
+        notes = self.root / "v1.0.0.md"
+        notes.write_text("Base EN", encoding="utf-8")
+
+        # Mutual exclusion checks
+        for env_override in (
+            {"INPUT_CHANGELOG": "inline", "INPUT_CHANGELOG_FILE": str(notes)},
+            {"INPUT_CHANGELOG": "inline", "INPUT_CHANGELOG_I18N_JSON": '{"en":"inline"}'},
+            {"INPUT_CHANGELOG_FILE": str(notes), "INPUT_CHANGELOG_I18N_JSON": '{"en":"inline"}'},
+        ):
+            with self.subTest(env_override=env_override):
+                with self.assertRaisesRegex(module.PublishError, "at most one"):
+                    self.run_publish(self.base_env(INPUT_ARM64_RAW="", **env_override))
+                self.assertEqual(self.fixture["requests"], [])
+
+        # Invalid locale & duplicate normalized JSON keys & empty/oversized values
+        for bad_json in (
+            "not-json",
+            "{}",
+            '{"not_a_locale_key": "hi"}',
+            '{"zh_cn": "a", "zh-CN": "b"}',
+            '{"en": "   "}',
+            json.dumps({"en": "x" * 65537}),
+        ):
+            with self.subTest(bad_json=bad_json[:40]):
+                with self.assertRaises(module.PublishError):
+                    self.run_publish(
+                        self.base_env(INPUT_ARM64_RAW="", INPUT_CHANGELOG="", INPUT_CHANGELOG_I18N_JSON=bad_json)
+                    )
+                self.assertEqual(self.fixture["requests"], [])
+
+        # Invalid default-changelog-locale
+        with self.assertRaisesRegex(module.PublishError, "Invalid default-changelog-locale"):
+            self.run_publish(
+                self.base_env(
+                    INPUT_ARM64_RAW="",
+                    INPUT_CHANGELOG="",
+                    INPUT_CHANGELOG_FILE=str(notes),
+                    INPUT_DEFAULT_CHANGELOG_LOCALE="english",
+                )
+            )
+
+        # Conflicting sibling files (v1.0.0.zh_CN.md vs v1.0.0.zh-CN.md)
+        dup_dir = self.root / "dup_siblings"
+        dup_dir.mkdir()
+        dup_base = dup_dir / "v1.0.0.md"
+        dup_base.write_text("English", encoding="utf-8")
+        (dup_dir / "v1.0.0.zh_CN.md").write_text("中文1", encoding="utf-8")
+        (dup_dir / "v1.0.0.zh-CN.md").write_text("中文2", encoding="utf-8")
+        with self.assertRaisesRegex(module.PublishError, "Conflicting changelog locale"):
+            self.run_publish(
+                self.base_env(INPUT_ARM64_RAW="", INPUT_CHANGELOG="", INPUT_CHANGELOG_FILE=str(dup_base))
+            )
         self.assertEqual(self.fixture["requests"], [])
 
 

@@ -20,6 +20,10 @@ MAX_ICON_BYTES = 2 * 1024 * 1024
 UNSQUASHFS_TIMEOUT = 30
 SVG_PREFIXES = ("<svg", "<?xml", "<!doctype svg", "<!--")
 MODULES_PREFIX = "usr/share/casaos/www/modules/"
+LOCALE_TAG_RE = re.compile(r"^([A-Za-z]{2,3})(?:-([A-Za-z]{4}))?(?:-([A-Za-z]{2}|[0-9]{3}))?$")
+MAX_CHANGELOG_LOCALES = 32
+MAX_CHANGELOG_ENTRY_CHARS = 65536
+MAX_CHANGELOG_TOTAL_CHARS = 524288
 
 
 class PublishError(Exception):
@@ -162,6 +166,7 @@ def write_summary(
     icon_url="",
     icon_reason="",
     idempotent_skip=False,
+    changelog_locales=None,
 ):
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if not summary_path:
@@ -172,6 +177,9 @@ def write_summary(
         icon_line += f" ({icon_url})"
     elif icon_reason:
         icon_line += f" ({icon_reason})"
+    locales_line = ""
+    if changelog_locales:
+        locales_line = "- Changelog locales: " + ", ".join(f"`{loc}`" for loc in changelog_locales) + "\n"
     with open(summary_path, "a", encoding="utf-8") as stream:
         stream.write(
             f"### ZimaOS Developer Center Release\n\n"
@@ -180,6 +188,7 @@ def write_summary(
             f"- Status: `{status}` | Admission passed: `{str(passed).lower()}`"
             + (" | Idempotent skip: `true`" if idempotent_skip else "")
             + f"\n- Icon sync: {icon_line}\n"
+            + locales_line
         )
         if uploaded:
             stream.write("- Artifacts:\n")
@@ -199,18 +208,162 @@ def resolve_channel(channel, version):
     return "beta"
 
 
-def resolve_changelog(changelog_inline, changelog_file_in):
-    if changelog_inline and changelog_file_in:
-        raise PublishError("Provide either changelog or changelog-file, not both")
-    if not changelog_file_in:
-        return changelog_inline
-    path = Path(changelog_file_in)
-    if not path.is_file():
-        raise PublishError(f"changelog-file is not a regular file: {path}")
-    try:
-        return path.read_text(encoding="utf-8").strip()
-    except UnicodeDecodeError as err:
-        raise PublishError(f"changelog-file must be valid UTF-8: {err}") from None
+def normalize_locale_key(raw):
+    if not isinstance(raw, str) or not raw:
+        return None
+    if any(ch.isspace() for ch in raw) or "/" in raw or "\\" in raw or ".." in raw or "\x00" in raw:
+        return None
+    candidate = raw.replace("_", "-")
+    match = LOCALE_TAG_RE.fullmatch(candidate)
+    if not match:
+        return None
+    lang, script, region = match.groups()
+    parts = [lang.lower()]
+    if script:
+        parts.append(script[0].upper() + script[1:].lower())
+    if region:
+        parts.append(region.upper())
+    return "-".join(parts)
+
+
+def normalize_changelog_i18n(raw_map):
+    if not isinstance(raw_map, dict):
+        raise PublishError("changelog-i18n payload must be a JSON object mapping BCP-47 locales to strings")
+    normalized = {}
+    total_chars = 0
+    for raw_key, raw_val in raw_map.items():
+        if not isinstance(raw_key, str):
+            raise PublishError("changelog-i18n locale keys must be strings")
+        locale = normalize_locale_key(raw_key)
+        if not locale:
+            raise PublishError(f"Invalid BCP-47 changelog locale key: {raw_key!r}")
+        if locale in normalized:
+            raise PublishError(f"Duplicate changelog locale key after normalization: {raw_key!r} -> {locale!r}")
+        if not isinstance(raw_val, str) or not raw_val.strip():
+            raise PublishError(f"Changelog entry for locale {locale!r} must be a non-empty string")
+        text = raw_val.strip()
+        if len(text) > MAX_CHANGELOG_ENTRY_CHARS:
+            raise PublishError(
+                f"Changelog entry for locale {locale!r} exceeds {MAX_CHANGELOG_ENTRY_CHARS} character limit"
+            )
+        total_chars += len(text)
+        normalized[locale] = text
+    if not normalized:
+        raise PublishError("changelog-i18n must contain at least one non-empty locale entry")
+    if len(normalized) > MAX_CHANGELOG_LOCALES:
+        raise PublishError(f"changelog-i18n exceeds maximum of {MAX_CHANGELOG_LOCALES} locales")
+    if total_chars > MAX_CHANGELOG_TOTAL_CHARS:
+        raise PublishError(f"changelog-i18n exceeds total {MAX_CHANGELOG_TOTAL_CHARS} character limit")
+    return dict(sorted(normalized.items()))
+
+
+def _backfill_legacy_changelogs(i18n_map):
+    changelog = i18n_map.get("en") or i18n_map.get("en-US") or next(iter(i18n_map.values()), "")
+    changelog_zh = i18n_map.get("zh-CN") or i18n_map.get("zh-Hans") or i18n_map.get("zh") or ""
+    return changelog, changelog_zh
+
+
+def resolve_changelogs(changelog_inline, changelog_file_in, changelog_i18n_json_in, default_locale_in):
+    provided = [
+        name
+        for name, val in (
+            ("changelog", changelog_inline),
+            ("changelog-file", changelog_file_in),
+            ("changelog-i18n-json", changelog_i18n_json_in),
+        )
+        if val
+    ]
+    if len(provided) > 1:
+        raise PublishError(
+            "Provide at most one of changelog, changelog-file, or changelog-i18n-json "
+            f"(got: {', '.join(provided)})"
+        )
+
+    default_locale = normalize_locale_key(default_locale_in or "en")
+    if not default_locale:
+        raise PublishError(f"Invalid default-changelog-locale: {default_locale_in!r}")
+
+    if changelog_i18n_json_in:
+        try:
+            parsed = json.loads(changelog_i18n_json_in)
+        except ValueError as err:
+            raise PublishError(f"changelog-i18n-json contains invalid JSON: {err}") from None
+        i18n = normalize_changelog_i18n(parsed)
+        changelog, changelog_zh = _backfill_legacy_changelogs(i18n)
+        return changelog, changelog_zh, i18n, list(i18n.keys())
+
+    if changelog_file_in:
+        path = Path(changelog_file_in)
+        if not path.is_file():
+            raise PublishError(f"changelog-file is not a regular file: {path}")
+        try:
+            raw_text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError as err:
+            raise PublishError(f"changelog-file must be valid UTF-8: {err}") from None
+
+        if path.suffix.lower() == ".json":
+            try:
+                parsed = json.loads(raw_text)
+            except ValueError as err:
+                raise PublishError(f"changelog-file JSON is invalid: {err}") from None
+            i18n = normalize_changelog_i18n(parsed)
+            changelog, changelog_zh = _backfill_legacy_changelogs(i18n)
+            return changelog, changelog_zh, i18n, list(i18n.keys())
+
+        base_text = raw_text.strip()
+        raw_entries = {}
+        if base_text:
+            raw_entries[default_locale] = base_text
+
+        prefix = f"{path.stem}."
+        suffix = path.suffix
+        siblings_found = False
+        for sibling in sorted(path.parent.iterdir(), key=lambda item: item.name):
+            if sibling == path or not sibling.is_file():
+                continue
+            name = sibling.name
+            if not name.startswith(prefix):
+                continue
+            if suffix:
+                if not name.endswith(suffix):
+                    continue
+                locale_part = name[len(prefix):-len(suffix)]
+            else:
+                locale_part = name[len(prefix):]
+            if not locale_part or "." in locale_part:
+                continue
+            locale = normalize_locale_key(locale_part)
+            if not locale:
+                continue
+            try:
+                sib_text = sibling.read_text(encoding="utf-8").strip()
+            except UnicodeDecodeError as err:
+                raise PublishError(f"Sibling changelog file must be valid UTF-8 ({sibling.name}): {err}") from None
+            if not sib_text:
+                continue
+            if locale in raw_entries:
+                raise PublishError(
+                    f"Conflicting changelog locale {locale!r} from sibling file {sibling.name}"
+                )
+            raw_entries[locale] = sib_text
+            siblings_found = True
+
+        if not raw_entries:
+            return "", "", None, []
+        if not siblings_found and default_locale == "en":
+            return base_text, "", None, ["en"]
+        i18n = normalize_changelog_i18n(raw_entries)
+        changelog, changelog_zh = _backfill_legacy_changelogs(i18n)
+        return changelog, changelog_zh, i18n, list(i18n.keys())
+
+    if changelog_inline:
+        if default_locale == "en":
+            return changelog_inline, "", None, ["en"]
+        i18n = normalize_changelog_i18n({default_locale: changelog_inline})
+        changelog, changelog_zh = _backfill_legacy_changelogs(i18n)
+        return changelog, changelog_zh, i18n, list(i18n.keys())
+
+    return "", "", None, []
 
 
 def parse_external_mirrors(raw_json):
@@ -436,6 +589,8 @@ def main():
     min_os_version = value("min-os-version")
     changelog_inline = raw_value("changelog").strip()
     changelog_file_in = value("changelog-file")
+    changelog_i18n_json_in = raw_value("changelog-i18n-json").strip()
+    default_changelog_locale_in = value("default-changelog-locale", "en")
     external_mirrors_in = raw_value("external-mirrors-json").strip()
     submit = parse_bool("submit", True)
     icon_path_in = value("icon-path")
@@ -456,7 +611,12 @@ def main():
     if channel not in VALID_CHANNELS:
         raise PublishError(f"Invalid channel {channel!r} (expected dev, beta, stable, or auto)")
     channel = resolve_channel(channel, version)
-    changelog = resolve_changelog(changelog_inline, changelog_file_in)
+    changelog, changelog_zh, changelog_i18n, changelog_locales = resolve_changelogs(
+        changelog_inline,
+        changelog_file_in,
+        changelog_i18n_json_in,
+        default_changelog_locale_in,
+    )
     external_mirrors = parse_external_mirrors(external_mirrors_in)
     if not manifest_in:
         raise PublishError("manifest-path is required")
@@ -501,8 +661,14 @@ def main():
         create_body["min_os_version"] = min_os_version
     if changelog:
         create_body["changelog"] = changelog
+    if changelog_zh:
+        create_body["changelog_zh"] = changelog_zh
+    if changelog_i18n is not None:
+        create_body["changelog_i18n"] = changelog_i18n
     if external_mirrors is not None:
         create_body["external_mirrors"] = external_mirrors
+    if changelog_locales:
+        print(f"Changelog locales: {', '.join(changelog_locales)}", flush=True)
 
     try:
         created = client.request_json(
@@ -556,6 +722,7 @@ def main():
                 icon_url=icon_url,
                 icon_reason=icon_reason,
                 idempotent_skip=True,
+                changelog_locales=changelog_locales,
             )
             return
         if status not in ("draft", "rejected"):
@@ -623,6 +790,7 @@ def main():
             icon_status="skipped",
             icon_url="",
             icon_reason="admission failed",
+            changelog_locales=changelog_locales,
         )
         failed_checks = [
             f"[{c.get('layer', '-')}] {c.get('code') or c.get('name') or '-'}: {c.get('message', '')}"
@@ -668,6 +836,7 @@ def main():
         icon_status=icon_status,
         icon_url=icon_url,
         icon_reason=icon_reason,
+        changelog_locales=changelog_locales,
     )
 
 

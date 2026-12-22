@@ -29,11 +29,17 @@ inputs:
     description: Optional minimum ZimaOS version constraint (e.g. >=2.0.0)
     default: ''
   changelog:
-    description: Optional release changelog summary
+    description: Optional release changelog summary (mutually exclusive with changelog-file and changelog-i18n-json)
     default: ''
   changelog-file:
-    description: Optional path to a UTF-8 changelog file (alternative to inline changelog)
+    description: Optional path to a UTF-8 Markdown changelog (auto-discovers sibling <stem>.<locale>.<ext> files) or a .json locale map (mutually exclusive with changelog and changelog-i18n-json)
     default: ''
+  changelog-i18n-json:
+    description: Optional JSON object mapping BCP-47 locales to changelog strings (mutually exclusive with changelog and changelog-file)
+    default: ''
+  default-changelog-locale:
+    description: Default BCP-47 locale assigned to a base changelog or non-JSON changelog-file without a locale suffix
+    default: en
   external-mirrors-json:
     description: Optional JSON object mapping architecture names to lists of http(s) mirror URLs
     default: ''
@@ -82,6 +88,8 @@ runs:
         INPUT_MIN_OS_VERSION: ${{ inputs.min-os-version }}
         INPUT_CHANGELOG: ${{ inputs.changelog }}
         INPUT_CHANGELOG_FILE: ${{ inputs.changelog-file }}
+        INPUT_CHANGELOG_I18N_JSON: ${{ inputs.changelog-i18n-json }}
+        INPUT_DEFAULT_CHANGELOG_LOCALE: ${{ inputs.default-changelog-locale }}
         INPUT_EXTERNAL_MIRRORS_JSON: ${{ inputs.external-mirrors-json }}
         INPUT_SUBMIT: ${{ inputs.submit }}
         INPUT_TIMEOUT: ${{ inputs.timeout }}
