@@ -267,8 +267,9 @@ runs:
         INPUT_PLATFORM_URL: ${{ inputs.e2e-platform-url }}
         INPUT_PUBLISH_TOKEN: ${{ inputs.e2e-component-token }}
         INPUT_PACKAGE: ${{ steps.prepare.outputs.e2e_package }}
-        INPUT_VERSION: ${{ steps.prepare.outputs.release_tag }}
+        INPUT_VERSION: v${{ steps.prepare.outputs.version }}
         INPUT_TITLE: ${{ steps.prepare.outputs.github_release_title }}
+        INPUT_RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ steps.prepare.outputs.release_tag }}
         INPUT_DOWNLOADS_FILE: ${{ steps.prepare.outputs.downloads_path }}
         INPUT_RELEASE_NOTES_FILE: ${{ steps.prepare.outputs.e2e_notes_file }}
         INPUT_SOURCE_BRANCH: ${{ inputs.e2e-source-branch }}
