@@ -27,6 +27,10 @@ import stat
 import sys
 
 args = sys.argv[1:]
+subcommand = ""
+if args and not args[0].startswith("-"):
+    subcommand = args[0]
+    args = args[1:]
 opts = {}
 flags = set()
 i = 0
@@ -53,7 +57,7 @@ if "--signing-key" in opts:
 
 if record_path:
     Path(record_path).write_text(
-        json.dumps({"opts": opts, "flags": sorted(flags), "key_info": key_info}),
+        json.dumps({"subcommand": subcommand, "opts": opts, "flags": sorted(flags), "key_info": key_info}),
         encoding="utf-8",
     )
 
@@ -132,9 +136,12 @@ class PackRawTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        self.fake_bin = self.root / "zimaos-raw-pack"
+        self.fake_bin = self.root / "zpkg"
         self.fake_bin.write_text(FAKE_PACK_SCRIPT, encoding="utf-8")
         os.chmod(self.fake_bin, 0o755)
+        self.legacy_bin = self.root / "zimaos-raw-pack"
+        self.legacy_bin.write_text(FAKE_PACK_SCRIPT, encoding="utf-8")
+        os.chmod(self.legacy_bin, 0o755)
 
         self.sysroot = self.root / "sysroot"
         mod_dir = self.sysroot / "usr" / "share" / "casaos" / "modules"
@@ -189,8 +196,14 @@ class PackRawTests(unittest.TestCase):
         self.assertEqual(outputs["size-bytes"], "0")
         self.assertEqual(outputs["manifest-format"], "v1")
         record = json.loads(self.record_file.read_text(encoding="utf-8"))
+        self.assertEqual(record["subcommand"], "pack")
         self.assertIn("--verify-only", record["flags"])
         self.assertEqual(record["opts"]["--version"], "1.2.3")
+
+        # Legacy zimaos-raw-pack binary-path override still invokes without pack subcommand
+        self.run_pack(self.base_env(INPUT_BINARY_PATH=str(self.legacy_bin), INPUT_VERIFY_ONLY="true"))
+        legacy_record = json.loads(self.record_file.read_text(encoding="utf-8"))
+        self.assertEqual(legacy_record["subcommand"], "")
 
     def test_unsigned_pack_writes_raw_and_outputs(self):
         out_raw = self.root / "dist" / "zimaos_demo-1.2.3-amd64.raw"
@@ -296,7 +309,7 @@ class PackRawTests(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            url = f"http://127.0.0.1:{server.server_port}/zimaos-raw-pack"
+            url = f"http://127.0.0.1:{server.server_port}/zpkg"
             # Missing sha256 fails
             with self.assertRaisesRegex(module.PackError, "binary-sha256 is required"):
                 self.run_pack(
@@ -324,7 +337,7 @@ class PackRawTests(unittest.TestCase):
                     INPUT_VERIFY_ONLY="true",
                 )
             )
-            self.assertEqual(server.requests[-1], ("/zimaos-raw-pack", "Bearer ghp_test_token_98765"))
+            self.assertEqual(server.requests[-1], ("/zpkg", "Bearer ghp_test_token_98765"))
             self.assertEqual(self.parse_outputs()["manifest-format"], "v1")
         finally:
             server.shutdown()
@@ -348,7 +361,7 @@ class PackRawTests(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            url = f"http://127.0.0.1:{server.server_port}/linux-amd64-zimaos-raw-pack"
+            url = f"http://127.0.0.1:{server.server_port}/linux-amd64-zpkg"
             host_key = module.detect_host_platform()
             with patch.dict(module.DEFAULT_PREBUILT_BINARIES, {host_key: (url, expected_sha)}, clear=True):
                 # First call downloads from pinned default URL (without Authorization header) and populates RUNNER_TOOL_CACHE
@@ -361,7 +374,7 @@ class PackRawTests(unittest.TestCase):
                     )
                 )
                 self.assertEqual(len(server.requests), 1)
-                self.assertEqual(server.requests[0], ("/linux-amd64-zimaos-raw-pack", None))
+                self.assertEqual(server.requests[0], ("/linux-amd64-zpkg", None))
                 self.assertEqual(self.parse_outputs()["manifest-format"], "v1")
 
                 # Second call hits RUNNER_TOOL_CACHE cleanly without re-downloading
@@ -415,7 +428,7 @@ class PackRawTests(unittest.TestCase):
 
 
     def test_pinned_default_prebuilt_binaries(self):
-        self.assertEqual(module.DEFAULT_RAW_PACK_VERSION, "raw-pack-v0.1.0")
+        self.assertEqual(module.DEFAULT_ZPKG_VERSION, "zpkg-v2.0.0-alpha1")
         self.assertEqual(
             set(module.DEFAULT_PREBUILT_BINARIES.keys()),
             {("linux", "amd64"), ("linux", "arm64"), ("darwin", "arm64")},
@@ -424,8 +437,8 @@ class PackRawTests(unittest.TestCase):
             self.assertEqual(
                 url,
                 "https://casaos.oss-cn-shanghai.aliyuncs.com/IceWhaleTech/"
-                f"ZimaOS-AppManagement/releases/download/raw-pack-v0.1.0/"
-                f"{os_name}-{arch}-zimaos-raw-pack-v0.1.0",
+                f"ZimaOS-AppManagement/releases/download/zpkg-v2.0.0-alpha1/"
+                f"{os_name}-{arch}-zpkg-v2.0.0-alpha1",
             )
             self.assertRegex(digest, r"^[0-9a-f]{64}$")
 

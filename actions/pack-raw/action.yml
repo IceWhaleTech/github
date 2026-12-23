@@ -1,5 +1,5 @@
 name: Pack and Verify ZimaOS RAW Module
-description: Validate a ZimaOS native module sysroot or GoReleaser archive and pack a SquashFS .raw image with zimaos-raw-pack
+description: Validate a ZimaOS native module sysroot or GoReleaser archive and pack a SquashFS .raw image with zpkg pack
 inputs:
   sysroot:
     description: Path to prepared sysroot directory containing usr/ and/or opt/ (mutually exclusive with archive)
@@ -38,10 +38,10 @@ inputs:
     description: Output metadata JSON path (defaults to <output>.meta.json)
     default: ''
   binary-path:
-    description: Optional path to a pre-installed zimaos-raw-pack executable (mutually exclusive with binary-url and source-ref)
+    description: Optional path to a pre-installed zpkg (or legacy zimaos-raw-pack) executable (mutually exclusive with binary-url and source-ref)
     default: ''
   binary-url:
-    description: Optional HTTP(S) URL override for a prebuilt zimaos-raw-pack binary (requires binary-sha256; defaults to pinned OSS raw-pack-v0.1.0)
+    description: Optional HTTP(S) URL override for a prebuilt zpkg binary (requires binary-sha256; defaults to pinned OSS zpkg-v2.0.0-alpha1)
     default: ''
   binary-sha256:
     description: Required lowercase SHA-256 checksum when binary-url is set
@@ -50,10 +50,10 @@ inputs:
     description: Optional GitHub token for private binary-url downloads or cloning source-repo
     default: ''
   source-repo:
-    description: Repository containing ./cmd/zimaos-raw-pack when building from source
+    description: Repository containing ./cmd/zpkg when building from source
     default: IceWhaleTech/ZimaOS-AppManagement
   source-ref:
-    description: Optional git branch, tag, or commit SHA to force building zimaos-raw-pack from source-repo
+    description: Optional git branch, tag, or commit SHA to force building zpkg from source-repo
     default: ''
 outputs:
   raw-path:

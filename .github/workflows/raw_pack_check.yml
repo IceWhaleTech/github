@@ -38,12 +38,12 @@ on:
         type: boolean
         default: false
       binary-path:
-        description: Optional pre-installed zimaos-raw-pack path
+        description: Optional pre-installed zpkg (or legacy zimaos-raw-pack) path
         required: false
         type: string
         default: ''
       binary-url:
-        description: Optional HTTP(S) URL for prebuilt zimaos-raw-pack binary
+        description: Optional HTTP(S) URL for prebuilt zpkg binary
         required: false
         type: string
         default: ''
@@ -53,12 +53,12 @@ on:
         type: string
         default: ''
       source-repo:
-        description: Repository containing ./cmd/zimaos-raw-pack for source fallback builds
+        description: Repository containing ./cmd/zpkg for source fallback builds
         required: false
         type: string
         default: IceWhaleTech/ZimaOS-AppManagement
       source-ref:
-        description: Optional git ref to force building zimaos-raw-pack from source-repo
+        description: Optional git ref to force building zpkg from source-repo
         required: false
         type: string
         default: ''
@@ -101,7 +101,7 @@ jobs:
 
       - name: Verify ZimaOS RAW module
         id: check
-        uses: IceWhaleTech/github/actions/pack-raw@pack-raw-v1.0.0
+        uses: IceWhaleTech/github/actions/pack-raw@pack-raw-v1.1.0
         with:
           sysroot: ${{ inputs.archive == '' && inputs.sysroot || '' }}
           archive: ${{ inputs.archive }}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate and pack ZimaOS native .raw modules using zimaos-raw-pack."""
+"""Validate and pack ZimaOS native .raw modules using zpkg pack."""
 import base64
 import hashlib
 import json
@@ -28,25 +28,31 @@ ARCH_MAP = {
     "aarch64": "arm64",
 }
 
-DEFAULT_RAW_PACK_VERSION = "raw-pack-v0.1.0"
+DEFAULT_ZPKG_VERSION = "zpkg-v2.0.0-alpha1"
+DEFAULT_RAW_PACK_VERSION = DEFAULT_ZPKG_VERSION
 DEFAULT_PREBUILT_BASE_URL = (
     "https://casaos.oss-cn-shanghai.aliyuncs.com/IceWhaleTech/ZimaOS-AppManagement"
-    f"/releases/download/{DEFAULT_RAW_PACK_VERSION}"
+    f"/releases/download/{DEFAULT_ZPKG_VERSION}"
 )
 DEFAULT_PREBUILT_BINARIES = {
     ("linux", "amd64"): (
-        f"{DEFAULT_PREBUILT_BASE_URL}/linux-amd64-zimaos-raw-pack-v0.1.0",
-        "8c37414d9a8adbe4a4d45fc60c398a99c0dea52b9d03b99a53894cd02150fc33",
+        f"{DEFAULT_PREBUILT_BASE_URL}/linux-amd64-zpkg-v2.0.0-alpha1",
+        "fbd14dddc74bd65058ae8c47edc595f4ec2a2882e392a88ec9337a8d52b2dcf4",
     ),
     ("linux", "arm64"): (
-        f"{DEFAULT_PREBUILT_BASE_URL}/linux-arm64-zimaos-raw-pack-v0.1.0",
-        "2182cae5a2cc1a86b086c147b0d119f6677f122f7c16f80b3fa46e1625545de7",
+        f"{DEFAULT_PREBUILT_BASE_URL}/linux-arm64-zpkg-v2.0.0-alpha1",
+        "61683930d6ba49e6e9b5099318f5f5c5fceff5b6bf5e2545fca965c99b06e573",
     ),
     ("darwin", "arm64"): (
-        f"{DEFAULT_PREBUILT_BASE_URL}/darwin-arm64-zimaos-raw-pack-v0.1.0",
-        "e713e65e75c751301c49c8a69c586e3e949e2af948c1dc67c6d06a2c693106b0",
+        f"{DEFAULT_PREBUILT_BASE_URL}/darwin-arm64-zpkg-v2.0.0-alpha1",
+        "9ae23b1b9a399db5776814a2823a5ea883bff3f4acde029f65cec9cf81c8e29f",
     ),
 }
+
+
+def uses_pack_subcommand(binary_path):
+    """Return True for unified zpkg binaries (`zpkg pack ...`), False for legacy `zimaos-raw-pack`."""
+    return "zimaos-raw-pack" not in Path(binary_path).name.lower()
 
 
 class PackError(Exception):
@@ -244,17 +250,17 @@ def download_binary(binary_url, expected_sha256, dest_path, github_token="", sec
         err.close()
         if dest_path.exists():
             dest_path.unlink()
-        raise PackError(f"Failed to download zimaos-raw-pack binary: HTTP {err.code}") from None
+        raise PackError(f"Failed to download zpkg binary: HTTP {err.code}") from None
     except (urllib.error.URLError, TimeoutError, OSError) as err:
         if dest_path.exists():
             dest_path.unlink()
-        raise PackError("Failed to download zimaos-raw-pack binary: " + redact(err, secrets)) from None
+        raise PackError("Failed to download zpkg binary: " + redact(err, secrets)) from None
 
     actual = h.hexdigest()
     if actual != expected_sha256:
         dest_path.unlink(missing_ok=True)
         raise PackError(
-            f"Downloaded zimaos-raw-pack SHA-256 mismatch: expected {expected_sha256}, got {actual}"
+            f"Downloaded zpkg SHA-256 mismatch: expected {expected_sha256}, got {actual}"
         )
 
     os.chmod(dest_path, 0o755)
@@ -264,8 +270,8 @@ def download_binary(binary_url, expected_sha256, dest_path, github_token="", sec
 def build_binary_from_source(source_repo, source_ref, tmp_root, github_token="", secrets=None):
     if not REPO_RE.fullmatch(source_repo) or source_repo.endswith(("/.", "/..")):
         raise PackError("source-repo must be a valid GitHub owner/repo")
-    clone_dir = tmp_root / "src-zimaos-raw-pack"
-    bin_path = tmp_root / "zimaos-raw-pack"
+    clone_dir = tmp_root / "src-zpkg"
+    bin_path = tmp_root / "zpkg"
 
     repo_url = f"https://github.com/{source_repo}.git"
     env = dict(os.environ)
@@ -301,15 +307,30 @@ def build_binary_from_source(source_repo, source_ref, tmp_root, github_token="",
 
     build_env = dict(os.environ)
     build_env["CGO_ENABLED"] = "0"
+    if (clone_dir / "cmd" / "zpkg").is_dir():
+        gen = subprocess.run(
+            ["go", "generate", "./..."],
+            cwd=clone_dir,
+            capture_output=True,
+            text=True,
+            env=build_env,
+        )
+        if gen.returncode != 0:
+            raise PackError("Failed to run go generate before building zpkg: " + redact(gen.stderr or gen.stdout, secrets))
+        target_pkg = "./cmd/zpkg"
+    else:
+        bin_path = tmp_root / "zimaos-raw-pack"
+        target_pkg = "./cmd/zimaos-raw-pack"
+
     build = subprocess.run(
-        ["go", "build", "-trimpath", "-o", str(bin_path), "./cmd/zimaos-raw-pack"],
+        ["go", "build", "-trimpath", "-o", str(bin_path), target_pkg],
         cwd=clone_dir,
         capture_output=True,
         text=True,
         env=build_env,
     )
     if build.returncode != 0 or not bin_path.is_file():
-        raise PackError("Failed to build zimaos-raw-pack from source: " + redact(build.stderr or build.stdout, secrets))
+        raise PackError(f"Failed to build {bin_path.name} from source: " + redact(build.stderr or build.stdout, secrets))
     os.chmod(bin_path, 0o755)
     return bin_path
 
@@ -331,8 +352,8 @@ def resolve_default_prebuilt(tmp_root, secrets):
     tool_cache = os.environ.get("RUNNER_TOOL_CACHE", "").strip()
     cache_bin = None
     if tool_cache:
-        cache_dir = Path(tool_cache) / "zimaos-raw-pack" / DEFAULT_RAW_PACK_VERSION / f"{host_os}-{host_arch}"
-        cache_bin = cache_dir / "zimaos-raw-pack"
+        cache_dir = Path(tool_cache) / "zpkg" / DEFAULT_ZPKG_VERSION / f"{host_os}-{host_arch}"
+        cache_bin = cache_dir / "zpkg"
         if cache_bin.is_file():
             try:
                 if sha256_file(cache_bin) == expected_sha:
@@ -342,11 +363,11 @@ def resolve_default_prebuilt(tmp_root, secrets):
             except OSError:
                 pass
 
-    downloaded = download_binary(url, expected_sha, tmp_root / "zimaos-raw-pack", "", secrets)
+    downloaded = download_binary(url, expected_sha, tmp_root / "zpkg", "", secrets)
     if cache_bin is not None:
         try:
             cache_bin.parent.mkdir(parents=True, exist_ok=True)
-            tmp_cache = cache_bin.with_name(f".zimaos-raw-pack.tmp-{os.getpid()}")
+            tmp_cache = cache_bin.with_name(f".zpkg.tmp-{os.getpid()}")
             shutil.copy2(downloaded, tmp_cache)
             os.chmod(tmp_cache, 0o755)
             os.replace(tmp_cache, cache_bin)
@@ -380,7 +401,8 @@ def resolve_binary(tmp_root, secrets):
     if binary_url:
         if not binary_sha256:
             raise PackError("binary-sha256 is required when binary-url is provided")
-        return download_binary(binary_url, binary_sha256, tmp_root / "zimaos-raw-pack", github_token, secrets)
+        dest_name = "zimaos-raw-pack" if "zimaos-raw-pack" in urllib.parse.urlsplit(binary_url).path.lower() else "zpkg"
+        return download_binary(binary_url, binary_sha256, tmp_root / dest_name, github_token, secrets)
 
     if source_ref:
         return build_binary_from_source(source_repo, source_ref, tmp_root, github_token, secrets)
@@ -499,8 +521,10 @@ def main():
             effective_meta_out = meta_out if (not verify_only or meta_out_in) else (tmp_root / "verify.meta.json")
             effective_meta_out.parent.mkdir(parents=True, exist_ok=True)
 
-            cmd = [
-                str(binary),
+            cmd = [str(binary)]
+            if uses_pack_subcommand(binary):
+                cmd.append("pack")
+            cmd.extend([
                 "--sysroot",
                 str(sysroot_dir),
                 "--name",
@@ -513,7 +537,7 @@ def main():
                 str(sysext_level),
                 "--meta-out",
                 str(effective_meta_out),
-            ]
+            ])
             if set_version:
                 cmd.append("--set-version")
 
@@ -533,14 +557,14 @@ def main():
                 print(redact(proc.stdout.rstrip(), secrets))
             if proc.returncode != 0:
                 detail = redact((proc.stderr or proc.stdout or "").strip(), secrets)
-                raise PackError(f"zimaos-raw-pack exited with code {proc.returncode}: {detail}")
+                raise PackError(f"zpkg pack exited with code {proc.returncode}: {detail}")
 
             meta = {}
             if effective_meta_out.is_file():
                 try:
                     meta = json.loads(effective_meta_out.read_text(encoding="utf-8"))
                 except ValueError as err:
-                    raise PackError(f"zimaos-raw-pack wrote invalid metadata JSON: {err}") from None
+                    raise PackError(f"zpkg pack wrote invalid metadata JSON: {err}") from None
 
             manifest_format = str(meta.get("manifest_format", ""))
             if verify_only:
