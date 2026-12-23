@@ -254,6 +254,13 @@ class ReleaseNativeModuleTests(unittest.TestCase):
         ):
             self.assertTrue((REPO_ROOT / rel).is_file(), f"Missing sibling script: {rel}")
 
+        # Verify e2e_component reports normalized v<semver> while linking to the actual GitHub release tag
+        self.assertIn("INPUT_VERSION: v${{ steps.prepare.outputs.version }}", text)
+        self.assertIn(
+            "INPUT_RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ steps.prepare.outputs.release_tag }}",
+            text,
+        )
+
         # Verify no ${{ ... }} expressions appear inside bash `run:` lines
         in_run_block = False
         run_indent = 0
